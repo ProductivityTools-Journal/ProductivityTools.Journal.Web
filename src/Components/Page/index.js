@@ -87,6 +87,17 @@ import {
   getActiveUploadCount,
   subscribeUploadCount,
 } from "services/imageService";
+import { tokenizeSearchQuery, findMatchRanges } from "utils/searchUtils";
+
+const SearchHighlightLeaf = ({ children }) => (
+  <mark className="journal-search-mark">{children}</mark>
+);
+
+const createSearchHighlightPlugin = createPluginFactory({
+  key: "searchHighlight",
+  isLeaf: true,
+  component: SearchHighlightLeaf,
+});
 
 const createTitlePlugin = createPluginFactory({
   key: "title",
@@ -443,6 +454,7 @@ const platePlugins = createPlugins(
     createMediaEmbedPlugin(),
     createSoftBreakPlugin(),
     createTabletAutocompleteFixPlugin(),
+    createSearchHighlightPlugin(),
   ],
   {
     components: plateUI,
@@ -459,7 +471,7 @@ function PlateEditorBridge({ onEditorReady }) {
   return null;
 }
 
-function Page({ page, updatePageInList, isHighlighted }) {
+function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHighlight }) {
   //const { meeting, ...rest } = props;
   const [localPageObject, setLocalPageObject] = useState(() => {
     let pageContentObject = null;
@@ -487,7 +499,47 @@ function Page({ page, updatePageInList, isHighlighted }) {
   const localPageObjectRef = useRef(localPageObject);
   localPageObjectRef.current = localPageObject;
   const plateEditorRef = useRef(null);
-  const editableProps = useMemo(() => ({ placeholder: "Type...", spellCheck: true }), []);
+  const cardRef = useRef(null);
+
+  const highlightTokens = useMemo(
+    () => (highlightQuery ? tokenizeSearchQuery(highlightQuery) : []),
+    [highlightQuery]
+  );
+
+  const editableProps = useMemo(() => {
+    const base = { placeholder: "Type...", spellCheck: true };
+    if (highlightTokens.length === 0) {
+      return base;
+    }
+    return {
+      ...base,
+      decorate: ([node, path]) => {
+        if (!node || typeof node.text !== "string" || !node.text) {
+          return [];
+        }
+        const ranges = findMatchRanges(node.text, highlightTokens);
+        if (ranges.length === 0) {
+          return [];
+        }
+        return ranges.map(([start, end]) => ({
+          anchor: { path, offset: start },
+          focus: { path, offset: end },
+          searchHighlight: true,
+        }));
+      },
+    };
+  }, [highlightTokens]);
+
+  useEffect(() => {
+    if (!isHighlighted || highlightTokens.length === 0) return;
+    const timer = setTimeout(() => {
+      const firstMark = cardRef.current?.querySelector(".journal-search-mark");
+      if (firstMark && typeof firstMark.scrollIntoView === "function") {
+        firstMark.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [isHighlighted, highlightTokens]);
 
   useEffect(() => {
     const unsub = subscribeUploadCount((cnt) => setUploadCount(cnt));
@@ -871,6 +923,7 @@ function Page({ page, updatePageInList, isHighlighted }) {
     if (localPageObject != null && localPageObject.Deleted !== true) {
       return (
         <div
+          ref={cardRef}
           id={localPageObject.pageId != null ? `journal-page-${localPageObject.pageId}` : undefined}
           key={localPageObject.pageId || localPageObject.frontendId}
           className={`journal-note-card report-plate-editor ${
@@ -916,6 +969,21 @@ function Page({ page, updatePageInList, isHighlighted }) {
                   color="warning"
                   variant="outlined"
                   sx={{ height: 22, fontSize: "0.75rem", fontWeight: 600 }}
+                />
+              )}
+              {isHighlighted && highlightQuery && String(highlightQuery).trim() && (
+                <Chip
+                  label={`Trafienia: „${highlightQuery}”`}
+                  size="small"
+                  onDelete={typeof onClearHighlight === "function" ? onClearHighlight : undefined}
+                  sx={{
+                    height: 22,
+                    fontSize: "0.74rem",
+                    backgroundColor: "#fff8c5",
+                    border: "1px solid #f0d040",
+                    color: "#4a3b00",
+                    fontWeight: 600,
+                  }}
                 />
               )}
               {localPageObject?.subject && localPageObject.subject !== "Page" && (

@@ -572,6 +572,83 @@ async function fetchPageList(treeId) {
   }
 }
 
+async function searchPages(query, options = {}) {
+  const {
+    journalId = null,
+    includeArchived = false,
+    take = 30,
+    skip = 0,
+    signal,
+  } = options;
+
+  const trimmed = String(query || "").trim();
+  if (!trimmed) {
+    return { items: [], totalCount: 0, hasMore: false, isOffline: false };
+  }
+
+  if (
+    (typeof navigator !== "undefined" && !navigator.onLine) ||
+    (journalId != null && Number(journalId) < 0)
+  ) {
+    return await offlineService.searchCachedPages(trimmed, {
+      journalId,
+      includeArchived,
+      take,
+      skip,
+    });
+  }
+
+  const call = async (header) => {
+    const payload = {
+      Query: trimmed,
+      JournalId: journalId != null ? Number(journalId) : null,
+      IncludeArchived: Boolean(includeArchived),
+      Take: Number(take) || 30,
+      Skip: Number(skip) || 0,
+    };
+    const response = await axios.post(
+      `${config.PATH_BASE}${Consts.PATH_MEETINGS_CONTROLER}/${Consts.PATH_MEETINGS_SEARCH}`,
+      payload,
+      signal ? { ...header, signal } : header
+    );
+    return response.data;
+  };
+
+  try {
+    const data = await invokeCall(call);
+    offlineService.setOnlineStatus(true);
+    const rawItems = data?.items || data?.Items || [];
+    const items = rawItems.map((it) => ({
+      pageId: it.pageId ?? it.PageId,
+      journalId: it.journalId ?? it.JournalId,
+      path: it.path ?? it.Path ?? "",
+      subject: it.subject ?? it.Subject ?? "",
+      title: it.title ?? it.Title ?? "",
+      date: it.date ?? it.Date,
+      pinned: Boolean(it.pinned ?? it.Pinned),
+      snippet: it.snippet ?? it.Snippet ?? "",
+      matchCount: it.matchCount ?? it.MatchCount ?? 1,
+    }));
+    const totalCount = data?.totalCount ?? data?.TotalCount ?? items.length;
+    const hasMore = Boolean(data?.hasMore ?? data?.HasMore ?? skip + items.length < totalCount);
+    return { items, totalCount, hasMore, isOffline: false };
+  } catch (error) {
+    if (axios.isCancel(error) || error?.name === "CanceledError" || error?.code === "ERR_CANCELED") {
+      throw error;
+    }
+    if (isOfflineOrNetworkError(error)) {
+      offlineService.setOnlineStatus(false);
+      return await offlineService.searchCachedPages(trimmed, {
+        journalId,
+        includeArchived,
+        take,
+        skip,
+      });
+    }
+    throw error;
+  }
+}
+
 async function syncPendingChanges() {
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     statusService.warn("Cannot sync while offline");
@@ -1172,6 +1249,7 @@ export {
   getDate,
   getDate2,
   fetchPageList,
+  searchPages,
   uploadPhoto,
   getCookie,
   getPagePublicHash,

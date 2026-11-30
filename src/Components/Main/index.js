@@ -58,6 +58,7 @@ function MainContent({ debug, setDebug }) {
     const pid = searchParams.get("pageId");
     return pid != null ? Number(pid) : null;
   });
+  const [highlightQuery, setHighlightQuery] = useState(() => searchParams.get("q") || "");
   const [isMigrating, setIsMigrating] = useState(false);
   const [showTree, setShowTree] = useState(() => {
     return typeof window !== "undefined" ? window.innerWidth > 768 : true;
@@ -88,12 +89,13 @@ function MainContent({ debug, setDebug }) {
     const treeIdParam = searchParams.get("treeId");
     const pageIdParam = searchParams.get("pageId");
     const newNoteParam = searchParams.get("newNote");
+    const queryParam = searchParams.get("q") || "";
 
     if ((!treeIdParam && !pageIdParam) || !journalTreeContext?.journalTree) {
       return;
     }
 
-    const urlKey = `${treeIdParam || ""}|${pageIdParam || ""}|${newNoteParam || ""}`;
+    const urlKey = `${treeIdParam || ""}|${pageIdParam || ""}|${newNoteParam || ""}|${queryParam}`;
     if (handledUrlKeyRef.current === urlKey) {
       return;
     }
@@ -107,6 +109,7 @@ function MainContent({ debug, setDebug }) {
       setDeepLinkFallbackPage(null);
       setSelectedTreeNode(targetNode);
       setHighlightedPageId(pageIdParam != null ? Number(pageIdParam) : null);
+      setHighlightQuery(queryParam);
 
       if (newNoteParam === "1") {
         setNewPageTrigger({ treeNodeId: targetNode.id, timestamp: Date.now() });
@@ -123,6 +126,7 @@ function MainContent({ debug, setDebug }) {
       handledUrlKeyRef.current = urlKey;
       const numericPageId = Number(pageIdParam);
       setHighlightedPageId(numericPageId);
+      setHighlightQuery(queryParam);
 
       apiService
         .fetchMeeting(numericPageId)
@@ -182,6 +186,7 @@ function MainContent({ debug, setDebug }) {
     setSelectedTreeNode(node);
     setNewPageTrigger(null);
     setHighlightedPageId(null);
+    setHighlightQuery("");
     setDeepLinkFallbackPage(null);
     if (searchParams.toString()) {
       handledUrlKeyRef.current = null;
@@ -192,6 +197,7 @@ function MainContent({ debug, setDebug }) {
   const handleInboxClick = (node) => {
     setSelectedTreeNode(node);
     setHighlightedPageId(null);
+    setHighlightQuery("");
     setDeepLinkFallbackPage(null);
     setNewPageTrigger({ treeNodeId: node.id, timestamp: Date.now() });
     if (searchParams.toString()) {
@@ -199,6 +205,54 @@ function MainContent({ debug, setDebug }) {
       setSearchParams({}, { replace: true });
     }
   };
+
+  const handleSelectSearchResult = useCallback(
+    (resultItem, query) => {
+      if (!resultItem || resultItem.pageId == null) return;
+      const numericPageId = Number(resultItem.pageId);
+      const cleanQuery = (query || "").trim();
+      setNewPageTrigger(null);
+      setDeepLinkFallbackPage(null);
+      setHighlightedPageId(numericPageId);
+      setHighlightQuery(cleanQuery);
+
+      const targetNode =
+        resultItem.journalId != null
+          ? findNodeInTree(journalTreeContext?.journalTree, resultItem.journalId)
+          : null;
+
+      if (targetNode) {
+        setSelectedTreeNode(targetNode);
+      } else if (resultItem.journalId != null) {
+        setSelectedTreeNode({
+          id: Number(resultItem.journalId),
+          name: resultItem.path || `Folder #${resultItem.journalId}`,
+          archived: true,
+        });
+      }
+
+      const nextParams = new URLSearchParams();
+      if (resultItem.journalId != null) {
+        nextParams.set("treeId", String(resultItem.journalId));
+      }
+      nextParams.set("pageId", String(numericPageId));
+      if (cleanQuery) {
+        nextParams.set("q", cleanQuery);
+      }
+      handledUrlKeyRef.current = `${resultItem.journalId != null ? String(resultItem.journalId) : ""}|${numericPageId}||${cleanQuery}`;
+      setSearchParams(nextParams, { replace: true });
+    },
+    [journalTreeContext?.journalTree, setSearchParams]
+  );
+
+  const handleClearHighlight = useCallback(() => {
+    setHighlightQuery("");
+    if (searchParams.has("q")) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("q");
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const migratePlainText = async () => {
     setIsMigrating(true);
@@ -409,8 +463,11 @@ function MainContent({ debug, setDebug }) {
               selectedTreeNode={selectedTreeNode}
               newPageTrigger={newPageTrigger}
               highlightedPageId={highlightedPageId}
+              highlightQuery={highlightQuery}
               deepLinkFallbackPage={deepLinkFallbackPage}
               onResolvedDeepLinkPage={handleResolvedDeepLinkPage}
+              onSelectSearchResult={handleSelectSearchResult}
+              onClearHighlight={handleClearHighlight}
             />
           </div>
         </div>

@@ -156,3 +156,43 @@ fieldset {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.journal-search-mark {
+  background-color: #fff176;
+  color: #1f2937;
+  padding: 0 2px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.journal-search-result-card {
+  margin-bottom: 12px;
+  background: #ffffff;
+  padding: 14px 18px;
+  border-radius: 8px;
+  border: 1px solid #e0e0e0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.journal-search-result-card:hover {
+  border-color: #1976d2;
+  box-shadow: 0 3px 10px rgba(25, 118, 210, 0.12);
+}
+
+.journal-search-result-title {
+  margin: 6px 0 4px 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #1f2937;
+  line-height: 1.35;
+}
+
+.journal-search-result-snippet {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #4b5563;
+  line-height: 1.55;
+  word-break: break-word;
+}

@@ -1,4 +1,11 @@
 import statusService from "./statusService";
+import { getPlainTextFromSlateStructure } from "Components/Common";
+import {
+  normalizeForSearch,
+  tokenizeSearchQuery,
+  splitTitleAndBody,
+  buildSnippetAndMatchCount,
+} from "utils/searchUtils";
 
 const DB_NAME = "ProductivityToolsJournalOfflineDB";
 const DB_VERSION = 1;
@@ -851,6 +858,113 @@ class OfflineService {
       });
       await this.refreshStateFromDB();
     }
+  }
+
+  // ---- OFFLINE FULL-TEXT SEARCH ----
+
+  buildTreePathMap(tree, map = new Map(), prefixParts = []) {
+    if (!tree) return map;
+    if (Array.isArray(tree)) {
+      for (const item of tree) {
+        this.buildTreePathMap(item, map, prefixParts);
+      }
+      return map;
+    }
+    const isRoot =
+      tree.name === "Root" || (tree.parentId != null && Number(tree.parentId) === Number(tree.id));
+    const nextParts = isRoot ? prefixParts : [...prefixParts, tree.name || `Folder #${tree.id}`];
+    if (tree.id != null && !isRoot) {
+      map.set(Number(tree.id), nextParts.join(" / "));
+    }
+    if (Array.isArray(tree.nodes)) {
+      for (const child of tree.nodes) {
+        this.buildTreePathMap(child, map, nextParts);
+      }
+    }
+    return map;
+  }
+
+  async searchCachedPages(query, options = {}) {
+    const {
+      journalId = null,
+      includeArchived = false,
+      take = 30,
+      skip = 0,
+    } = options;
+
+    const tokens = tokenizeSearchQuery(query);
+    if (tokens.length === 0) {
+      return { items: [], totalCount: 0, hasMore: false, isOffline: true };
+    }
+
+    const [allPages, treeTrue, treeFalse] = await Promise.all([
+      getAllPagesFromDB(),
+      getMeta("tree_true"),
+      getMeta("tree_false"),
+    ]);
+
+    const baseTree = (includeArchived ? treeTrue : treeFalse) || treeTrue || treeFalse;
+    const pathMap = this.buildTreePathMap(treeTrue || treeFalse);
+
+    let allowedIds = null;
+    if (journalId != null) {
+      allowedIds = await this.getSubtreeNodeIds(journalId, includeArchived);
+    } else if (!includeArchived && baseTree) {
+      allowedIds = collectDescendantIds(baseTree, false, new Set());
+    }
+
+    const matched = [];
+    for (const page of allPages || []) {
+      if (!page || page.Deleted) continue;
+      const jid = page.journalId != null ? Number(page.journalId) : null;
+      if (allowedIds && allowedIds.size > 0 && jid != null && !allowedIds.has(jid)) {
+        continue;
+      }
+
+      const fullText =
+        page.plainText && String(page.plainText).trim()
+          ? String(page.plainText)
+          : getPlainTextFromSlateStructure(page.content);
+      const subject = page.subject ? String(page.subject) : "";
+      const haystack = normalizeForSearch(`${fullText}\n${subject}`);
+
+      const allTokensMatch = tokens.every((t) => haystack.includes(t));
+      if (!allTokensMatch) continue;
+
+      const { title, bodyText } = splitTitleAndBody(fullText, subject);
+      const { snippet, matchCount } = buildSnippetAndMatchCount(fullText, bodyText, subject, tokens);
+
+      matched.push({
+        pageId: Number(page.pageId),
+        journalId: jid,
+        path: page.path || (jid != null ? pathMap.get(jid) || "" : ""),
+        subject,
+        title,
+        date: page.date,
+        pinned: Boolean(page.pinned),
+        snippet,
+        matchCount,
+      });
+    }
+
+    matched.sort((a, b) => {
+      const pinDiff = Number(b.pinned || 0) - Number(a.pinned || 0);
+      if (pinDiff !== 0) return pinDiff;
+      const dateA = a.date ? new Date(a.date).getTime() : 0;
+      const dateB = b.date ? new Date(b.date).getTime() : 0;
+      return dateB - dateA;
+    });
+
+    const safeSkip = Math.max(0, Number(skip) || 0);
+    const safeTake = Math.min(100, Math.max(1, Number(take) || 30));
+    const slice = matched.slice(safeSkip, safeSkip + safeTake);
+
+    return {
+      items: slice,
+      totalCount: matched.length,
+      hasMore: safeSkip + slice.length < matched.length,
+      isOffline: true,
+    };
   }
 }
 

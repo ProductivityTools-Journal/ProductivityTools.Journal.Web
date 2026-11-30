@@ -34,6 +34,8 @@ import offlineService from "services/offlineService";
 import { auth, logout } from "../../Session/firebase";
 import { useAuth } from "../../Session/AuthContext";
 import * as Common from "../Common";
+import HighlightedText from "Components/HighlightedText";
+import { normalizeForSearch, tokenizeSearchQuery } from "utils/searchUtils";
 import "./index.css";
 
 const BRANCH_COLORS = [
@@ -335,10 +337,18 @@ export default function Home() {
   const [selectedDate, setSelectedDate] = useState(null);
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+  const [serverSearchState, setServerSearchState] = useState({
+    loading: false,
+    items: null,
+    totalCount: 0,
+    isOffline: false,
+  });
   const [expandedIds, setExpandedIds] = useState({});
   const [visibleLimit, setVisibleLimit] = useState(16);
 
   const treemapCanvasRef = useRef(null);
+  const homeSearchAbortRef = useRef(null);
   const [canvasSize, setCanvasSize] = useState({ w: 680, h: 236 });
 
   useEffect(() => {
@@ -441,6 +451,64 @@ export default function Home() {
     return unsub;
   }, [loadDashboard]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery("");
+      setServerSearchState({ loading: false, items: null, totalCount: 0, isOffline: false });
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!debouncedSearchQuery || !hasSession) {
+      return;
+    }
+
+    if (homeSearchAbortRef.current) {
+      homeSearchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    homeSearchAbortRef.current = controller;
+    let cancelled = false;
+
+    setServerSearchState((prev) => ({ ...prev, loading: true }));
+
+    apiService
+      .searchPages(debouncedSearchQuery, {
+        journalId: selectedFolderId,
+        includeArchived: false,
+        take: 50,
+        skip: 0,
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setServerSearchState({
+          loading: false,
+          items: res?.items || [],
+          totalCount: res?.totalCount ?? (res?.items || []).length,
+          isOffline: Boolean(res?.isOffline),
+        });
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+          return;
+        }
+        console.warn("Home server search failed, falling back to local filter:", err);
+        setServerSearchState({ loading: false, items: null, totalCount: 0, isOffline: false });
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [debouncedSearchQuery, selectedFolderId, hasSession]);
+
   const handleLogout = () => {
     logout();
     navigate("/Login");
@@ -478,7 +546,7 @@ export default function Home() {
     }));
   };
 
-  const openNoteInTree = (journalId, pageId) => {
+  const openNoteInTree = (journalId, pageId, queryText = "") => {
     if (journalId == null) {
       navigate("/List");
       return;
@@ -487,6 +555,10 @@ export default function Home() {
     params.set("treeId", String(journalId));
     if (pageId != null) {
       params.set("pageId", String(pageId));
+    }
+    const cleanQ = String(queryText || "").trim();
+    if (cleanQ) {
+      params.set("q", cleanQ);
     }
     navigate(`/List?${params.toString()}`);
   };
@@ -822,9 +894,45 @@ export default function Home() {
     [nodeMap, selectedFolderId]
   );
 
-  // Filtered Recent Notes
+  // Filtered Recent Notes (uses full server search results when searching)
   const filteredNotes = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const trimmed = debouncedSearchQuery.trim();
+    if (trimmed && Array.isArray(serverSearchState.items)) {
+      const enrichedById = new Map();
+      for (const ep of enrichedPages) {
+        if (ep.pageId != null) {
+          enrichedById.set(Number(ep.pageId), ep);
+        }
+      }
+      return serverSearchState.items
+        .map((sr) => {
+          const existing = enrichedById.get(Number(sr.pageId));
+          const jidNum = sr.journalId != null ? Number(sr.journalId) : null;
+          const fNode = jidNum != null ? nodeMap.get(jidNum) : null;
+          return {
+            pageId: sr.pageId,
+            journalId: sr.journalId,
+            journalIdNum: jidNum,
+            date: sr.date,
+            dateKey: toDateKey(sr.date),
+            pinned: Boolean(sr.pinned),
+            isOfflinePending: Boolean(existing?.isOfflinePending),
+            path: sr.path || fNode?.path || existing?.path || "Dziennik",
+            title: sr.title || sr.subject || existing?.title || "Notatka bez tytułu",
+            preview: sr.snippet || existing?.preview || "",
+            hasBody: Boolean(sr.snippet || existing?.preview),
+            firstImageUrl: existing?.firstImageUrl || null,
+            matchCount: sr.matchCount,
+          };
+        })
+        .filter((p) => {
+          if (selectedDate && p.dateKey !== selectedDate) return false;
+          if (pinnedOnly && !p.pinned) return false;
+          return true;
+        });
+    }
+
+    const tokens = tokenizeSearchQuery(searchQuery);
     return enrichedPages.filter((p) => {
       if (selectedDate && p.dateKey !== selectedDate) return false;
       if (selectedFolderNode) {
@@ -835,21 +943,25 @@ export default function Home() {
         if (p.journalIdNum !== Number(selectedFolderId)) return false;
       }
       if (pinnedOnly && !p.pinned) return false;
-      if (query) {
-        const hayTitle = (p.title || "").toLowerCase();
-        const hayPreview = (p.preview || "").toLowerCase();
-        const hayPath = (p.path || "").toLowerCase();
-        if (
-          !hayTitle.includes(query) &&
-          !hayPreview.includes(query) &&
-          !hayPath.includes(query)
-        ) {
+      if (tokens.length > 0) {
+        const hay = normalizeForSearch(`${p.title || ""} ${p.preview || ""} ${p.path || ""}`);
+        if (!tokens.every((t) => hay.includes(t))) {
           return false;
         }
       }
       return true;
     });
-  }, [enrichedPages, selectedDate, selectedFolderNode, selectedFolderId, pinnedOnly, searchQuery]);
+  }, [
+    enrichedPages,
+    selectedDate,
+    selectedFolderNode,
+    selectedFolderId,
+    pinnedOnly,
+    searchQuery,
+    debouncedSearchQuery,
+    serverSearchState.items,
+    nodeMap,
+  ]);
 
   const renderTopBar = () => (
     <header className="home-topbar">
@@ -1439,7 +1551,7 @@ export default function Home() {
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                   <TextField
                     size="small"
-                    placeholder="Szukaj w ostatnich notatkach..."
+                    placeholder="Szukaj w treści wszystkich notatek..."
                     value={searchQuery}
                     onChange={(e) => {
                       setSearchQuery(e.target.value);
@@ -1448,7 +1560,11 @@ export default function Home() {
                     InputProps={{
                       startAdornment: (
                         <InputAdornment position="start">
-                          <SearchIcon fontSize="small" color="action" />
+                          {serverSearchState.loading ? (
+                            <CircularProgress size={16} />
+                          ) : (
+                            <SearchIcon fontSize="small" color="action" />
+                          )}
                         </InputAdornment>
                       ),
                       endAdornment: searchQuery ? (
@@ -1459,7 +1575,7 @@ export default function Home() {
                         </InputAdornment>
                       ) : null,
                     }}
-                    sx={{ minWidth: 230, backgroundColor: "#fafafa" }}
+                    sx={{ minWidth: 250, backgroundColor: "#fafafa" }}
                   />
 
                   <Button
@@ -1619,10 +1735,10 @@ export default function Home() {
 
                             <h3
                               className="home-note-title"
-                              onClick={() => openNoteInTree(note.journalId, note.pageId)}
+                              onClick={() => openNoteInTree(note.journalId, note.pageId, searchQuery)}
                               title="Kliknij, aby otworzyć notatkę w drzewie"
                             >
-                              {note.title}
+                              <HighlightedText text={note.title} query={searchQuery} />
                             </h3>
 
                             {note.hasBody ? (
@@ -1631,7 +1747,7 @@ export default function Home() {
                                   isExpanded ? "" : "home-note-snippet--collapsed"
                                 }`}
                               >
-                                {note.preview}
+                                <HighlightedText text={note.preview} query={searchQuery} />
                               </p>
                             ) : !note.firstImageUrl ? (
                               <p
@@ -1648,7 +1764,7 @@ export default function Home() {
                                   src={note.firstImageUrl}
                                   alt={note.title}
                                   loading="lazy"
-                                  onClick={() => openNoteInTree(note.journalId, note.pageId)}
+                                  onClick={() => openNoteInTree(note.journalId, note.pageId, searchQuery)}
                                   style={{
                                     maxHeight: "140px",
                                     maxWidth: "100%",
@@ -1687,7 +1803,7 @@ export default function Home() {
                               size="small"
                               color="primary"
                               endIcon={<ArrowForwardIcon fontSize="small" />}
-                              onClick={() => openNoteInTree(note.journalId, note.pageId)}
+                              onClick={() => openNoteInTree(note.journalId, note.pageId, searchQuery)}
                               sx={{ fontWeight: 600, fontSize: "0.8rem" }}
                             >
                               Otwórz w drzewie

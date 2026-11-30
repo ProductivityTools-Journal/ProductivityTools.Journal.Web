@@ -1,6 +1,7 @@
 //export const PATH_BASE='http://192.168.1.51:8081/api/	';
 export const PATH_MEETINGS_CONTROLER = 'Page';
 export const PATH_MEETINGS_ACTION = 'List';
+export const PATH_MEETINGS_SEARCH = 'Search';
 export const PATH_MEETINGS_DATE = 'Date';
 export const PATH_MEETING_ACTION = 'Meeting';
 export const PATH_MEETING_UPDATE_MEETING= 'Update';
