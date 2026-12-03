@@ -1,17 +1,29 @@
 import statusService from "./statusService";
 import { getPlainTextFromSlateStructure } from "Components/Common";
 import {
+  DEFAULT_API_ENVIRONMENT_ID,
+  getCurrentApiEnvironment,
+} from "config/apiEnvironments";
+import {
   normalizeForSearch,
   tokenizeSearchQuery,
   splitTitleAndBody,
   buildSnippetAndMatchCount,
 } from "utils/searchUtils";
 
-const DB_NAME = "ProductivityToolsJournalOfflineDB";
+const BASE_DB_NAME = "ProductivityToolsJournalOfflineDB";
 const DB_VERSION = 1;
 const STORE_META = "meta";
 const STORE_PAGES = "pages";
 const STORE_OUTBOX = "outbox";
+
+function getEnvironmentDbName() {
+  const env = getCurrentApiEnvironment();
+  if (!env || env.id === DEFAULT_API_ENVIRONMENT_ID) {
+    return BASE_DB_NAME;
+  }
+  return `${BASE_DB_NAME}_${env.id}`;
+}
 
 let dbPromise = null;
 
@@ -22,7 +34,7 @@ function openDB() {
       reject(new Error("IndexedDB not supported"));
       return;
     }
-    const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+    const request = window.indexedDB.open(getEnvironmentDbName(), DB_VERSION);
     request.onupgradeneeded = (event) => {
       const db = event.target.result;
       if (!db.objectStoreNames.contains(STORE_META)) {

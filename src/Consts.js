@@ -1,3 +1,5 @@
+import { getCurrentApiEnvironment } from "config/apiEnvironments";
+
 //export const PATH_BASE='http://192.168.1.51:8081/api/	';
 export const PATH_MEETINGS_CONTROLER = 'Page';
 export const PATH_MEETINGS_ACTION = 'List';
@@ -30,22 +32,17 @@ export const PATH_GETTASK_TASKS = 'Tasks'
 export const clientScope = 'openid profile ProductivityTools.Meetings.API';
 
 
-const dev={
-    clientId:"devmeetingsweb",
-    PATH_BASE :'http://localhost:5002/api/',
-    stsAuthority : 'https://identityserver.productivitytools.top:8010/',
-    clientRoot : 'http://localhost:3000/',
- //   apiRoot : 'http://localhost:5002/'
-}
-
-
-const prod={
-    clientId:"prodmeetingsweb",
-    //PATH_BASE :'https://apijournal.productivitytools.top:8022/api/',
-    PATH_BASE :'https://journal-api.productivitytools.top/api/',
-    stsAuthority : 'https://identityserver.productivitytools.top:8010/',
-    clientRoot : 'https://meetingsweb.z13.web.core.windows.net/',
-  //  apiRoot : 'http://localhost:5002/'
-}
-
-export const config = process.env.NODE_ENV === 'development' ? prod : prod;
+export const config = {
+    get clientId() {
+        return getCurrentApiEnvironment().id === "local" ? "devmeetingsweb" : "prodmeetingsweb";
+    },
+    get PATH_BASE() {
+        return getCurrentApiEnvironment().apiUrl;
+    },
+    stsAuthority: 'https://identityserver.productivitytools.top:8010/',
+    get clientRoot() {
+        return getCurrentApiEnvironment().id === "local"
+            ? 'http://localhost:3000/'
+            : 'https://meetingsweb.z13.web.core.windows.net/';
+    },
+};

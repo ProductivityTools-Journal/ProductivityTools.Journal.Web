@@ -425,6 +425,23 @@ async function updateJournal(meeting) {
   }
 }
 
+async function getDebugServerName() {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return null;
+  }
+  try {
+    const response = await axios.get(`${config.PATH_BASE}Debug/ServerName`, {
+      timeout: 5000,
+    });
+    if (typeof response.data === "string" && response.data.trim()) {
+      return response.data.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function getDate() {
   try {
     const response = await axios.post(
@@ -1248,6 +1265,7 @@ export {
   updateJournal,
   getDate,
   getDate2,
+  getDebugServerName,
   fetchPageList,
   searchPages,
   uploadPhoto,

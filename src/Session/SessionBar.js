@@ -15,18 +15,28 @@ import CloseIcon from "@mui/icons-material/Close";
 import CloudDoneOutlinedIcon from "@mui/icons-material/CloudDoneOutlined";
 import CloudOffOutlinedIcon from "@mui/icons-material/CloudOffOutlined";
 import CloudSyncOutlinedIcon from "@mui/icons-material/CloudSyncOutlined";
-import * as moment from "moment";
+import moment from "moment";
 import { useAuth } from "./AuthContext";
 import statusService from "../services/statusService";
 import offlineService from "../services/offlineService";
 import * as apiService from "../services/apiService";
+import {
+  API_ENVIRONMENTS,
+  DEFAULT_API_ENVIRONMENT_ID,
+  getCurrentApiEnvironment,
+  storeApiEnvironment,
+} from "../config/apiEnvironments";
 
-export default function SessionBar() {
+export default function SessionBar({ onEnvironmentChange } = {}) {
   const { user, tokenRefreshTime, refreshToken } = useAuth();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [statusState, setStatusState] = useState(() => statusService.getState());
   const [offlineState, setOfflineState] = useState(() => offlineService.getState());
   const [popoverAnchor, setPopoverAnchor] = useState(null);
+  const [serverName, setServerName] = useState(null);
+
+  const apiEnvironment = getCurrentApiEnvironment();
+  const isNonDefaultEnvironment = apiEnvironment.id !== DEFAULT_API_ENVIRONMENT_ID;
 
   useEffect(() => {
     const unsubscribe = statusService.subscribe((state) => {
@@ -42,9 +52,39 @@ export default function SessionBar() {
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (!user || !offlineState.isOnline) {
+      return;
+    }
+    let cancelled = false;
+    apiService.getDebugServerName().then((name) => {
+      if (!cancelled) {
+        setServerName(name);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, offlineState.isOnline, apiEnvironment.id]);
+
   if (!user) {
     return null;
   }
+
+  const handleEnvironmentChange = (nextId) => {
+    if (!nextId || nextId === apiEnvironment.id) {
+      return;
+    }
+    const stored = storeApiEnvironment(nextId);
+    if (!stored) {
+      return;
+    }
+    if (typeof onEnvironmentChange === "function") {
+      onEnvironmentChange(stored);
+      return;
+    }
+    window.location.reload();
+  };
 
   const handleSyncAllOffline = async () => {
     try {
@@ -139,11 +179,11 @@ export default function SessionBar() {
   return (
     <Box
       sx={{
-        backgroundColor: "#f5f6f8",
-        borderBottom: "1px solid #e0e0e0",
+        backgroundColor: isNonDefaultEnvironment ? "#fffaf0" : "#f5f6f8",
+        borderBottom: isNonDefaultEnvironment ? "1px solid #ffcc80" : "1px solid #e0e0e0",
         px: 2,
         py: "2px",
-        minHeight: "22px",
+        minHeight: "24px",
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
@@ -152,8 +192,88 @@ export default function SessionBar() {
         boxSizing: "border-box",
       }}
     >
-      {/* Left: User Session + Offline Status */}
+      {/* Left: Environment Selector + User Session + Offline Status */}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexShrink: 0, flexWrap: "wrap" }}>
+        <Tooltip
+          title={
+            serverName
+              ? `API: ${apiEnvironment.apiUrl} • SQL Server: ${serverName}`
+              : `API: ${apiEnvironment.apiUrl}`
+          }
+        >
+          <Box
+            component="label"
+            htmlFor="sessionbar-env-select"
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              fontSize: "11px",
+              color: "#666",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            }}
+          >
+            <span>Środowisko:</span>
+            <Box
+              component="select"
+              id="sessionbar-env-select"
+              aria-label="Środowisko API"
+              value={apiEnvironment.id}
+              onChange={(e) => handleEnvironmentChange(e.target.value)}
+              sx={{
+                px: "4px",
+                py: "0px",
+                height: "19px",
+                fontSize: "11px",
+                fontWeight: 600,
+                fontFamily: "inherit",
+                borderRadius: "4px",
+                cursor: "pointer",
+                border: isNonDefaultEnvironment ? "1px solid #ffb74d" : "1px solid #cbd5e1",
+                backgroundColor: isNonDefaultEnvironment ? "#fff3e0" : "#ffffff",
+                color: isNonDefaultEnvironment ? "#e65100" : "#1976d2",
+              }}
+            >
+              {API_ENVIRONMENTS.map((env) => (
+                <option key={env.id} value={env.id} title={env.apiUrl}>
+                  {env.name}
+                </option>
+              ))}
+            </Box>
+          </Box>
+        </Tooltip>
+
+        {serverName && (
+          <Tooltip title={`Połączony SQL Server: ${serverName} (${apiEnvironment.apiUrl})`}>
+            <Typography
+              sx={{
+                fontSize: "11px",
+                color: "#555",
+                backgroundColor: "#eef2f6",
+                border: "1px solid #d5dde5",
+                borderRadius: "4px",
+                px: "5px",
+                py: "0px",
+                lineHeight: "17px",
+                fontWeight: 500,
+              }}
+            >
+              {serverName}
+            </Typography>
+          </Tooltip>
+        )}
+
+        <Box
+          sx={{
+            width: "1px",
+            height: "12px",
+            backgroundColor: "#d0d0d0",
+            mx: 0.5,
+            flexShrink: 0,
+          }}
+        />
+
         <Box
           sx={{
             width: 6,
