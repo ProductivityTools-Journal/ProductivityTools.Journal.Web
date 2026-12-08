@@ -363,6 +363,7 @@ export default function PageList({
         handledTriggerRef.current = newPageTrigger.timestamp;
         const newPage = Common.getNewPage(selectedTreeNode);
         newPage.mode = "edit";
+        newPage.autoCreate = true;
         setPages([newPage, ...formattedData]);
       } else {
         setPages(formattedData);
@@ -414,6 +415,7 @@ export default function PageList({
     setIsSearchViewOpen(false);
     let newPage = Common.getNewPage(selectedTreeNode);
     newPage.mode = "edit";
+    newPage.autoCreate = true;
     setPages([newPage, ...pages]);
   };
 

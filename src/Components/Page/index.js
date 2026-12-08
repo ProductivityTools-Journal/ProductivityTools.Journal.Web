@@ -99,6 +99,13 @@ import {
 
 export { NOTE_UPDATES_CHANNEL, buildNoteWindowUrl, openNoteInNewWindow };
 
+export const AUTOSAVE_DEBOUNCE_MS = 5000;
+export const AUTOSAVE_MAX_WAIT_MS = 20000;
+
+function computeNoteSignature(contentObject, pinned) {
+  return `${Boolean(pinned) ? "1" : "0"}:${JSON.stringify(contentObject || [])}`;
+}
+
 const SearchHighlightLeaf = ({ children }) => (
   <mark className="journal-search-mark">{children}</mark>
 );
@@ -511,15 +518,30 @@ function Page({
     };
   });
   const [journalPath, setJournalPath] = useState();
-  const [uploadCount, setUploadCount] = useState(() => getActiveUploadCount());
+  const [uploadCount, setUploadCount] = useState(() => Number(getActiveUploadCount()) || 0);
   const [readonlyVersion, setReadonlyVersion] = useState(0);
-  const [saveFeedback, setSaveFeedback] = useState(null);
-  const saveFeedbackTimerRef = useRef(null);
+  const [saveStatus, setSaveStatus] = useState("idle"); // idle | dirty | saving | saved | offline | error
+  const [lastSavedAt, setLastSavedAt] = useState(null);
+  const [linkCopiedFeedback, setLinkCopiedFeedback] = useState(false);
+  const linkCopiedTimerRef = useRef(null);
   const contentObjectRef = useRef(localPageObject?.contentObject);
   const localPageObjectRef = useRef(localPageObject);
   localPageObjectRef.current = localPageObject;
   const plateEditorRef = useRef(null);
   const cardRef = useRef(null);
+  const uploadCountRef = useRef(uploadCount);
+  uploadCountRef.current = uploadCount;
+  const lastSavedSignatureRef = useRef(
+    page?.pageId != null
+      ? computeNoteSignature(localPageObject?.contentObject, localPageObject?.pinned)
+      : null
+  );
+  const inFlightSaveRef = useRef(null);
+  const pendingAutosaveAfterFlightRef = useRef(false);
+  const debounceTimerRef = useRef(null);
+  const maxWaitTimerRef = useRef(null);
+  const autoCreatedRef = useRef(false);
+  const isUnmountedRef = useRef(false);
 
   const highlightTokens = useMemo(
     () => (highlightQuery ? tokenizeSearchQuery(highlightQuery) : []),
@@ -581,8 +603,11 @@ function Page({
       return;
     }
 
-    // Do not clobber active editing in this window when an update arrives from another window
-    if (isExternalSync && localPageObjectRef.current?.mode === "edit") {
+    // Do not clobber active editing in this window (own saves or external updates)
+    if (
+      localPageObjectRef.current?.mode === "edit" &&
+      page.frontendId === localPageObjectRef.current?.frontendId
+    ) {
       return;
     }
 
@@ -598,6 +623,9 @@ function Page({
     }
 
     contentObjectRef.current = pageContentObject;
+    if (page.pageId != null) {
+      lastSavedSignatureRef.current = computeNoteSignature(pageContentObject, page.pinned);
+    }
     const nextMode = isExternalSync
       ? localPageObjectRef.current?.mode || "readonly"
       : page.mode === undefined
@@ -629,10 +657,24 @@ function Page({
     setJournalPath(journalTreeContext.findPath(page.journalId));
   }, [page.journalId, journalTreeContext.findPath]);
 
+  const clearAutosaveTimers = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (maxWaitTimerRef.current) {
+      clearTimeout(maxWaitTimerRef.current);
+      maxWaitTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
+    isUnmountedRef.current = false;
     return () => {
-      if (saveFeedbackTimerRef.current) {
-        clearTimeout(saveFeedbackTimerRef.current);
+      isUnmountedRef.current = true;
+      clearAutosaveTimers();
+      if (linkCopiedTimerRef.current) {
+        clearTimeout(linkCopiedTimerRef.current);
       }
     };
   }, []);
@@ -649,9 +691,10 @@ function Page({
   }, [page.pageID]);
 
   // const [mode, setMode] = useState('readonly');
-  let mt = moment(page.date);
-  let dtDescription = mt.fromNow();
-  let dtFormated = mt.format("YYYY.MM.DD hh:mm");
+  const effectiveDate = localPageObject?.date || page.date;
+  let mt = moment(effectiveDate);
+  let dtDescription = effectiveDate ? mt.fromNow() : "";
+  let dtFormated = effectiveDate ? mt.format("YYYY.MM.DD hh:mm") : "";
   const buttonStyle = { textAlign: "left" };
 
   const pageContentObjectChanged = (contentObject) => {
@@ -659,23 +702,79 @@ function Page({
     setLocalPageObject({ ...localPageObject, contentObject: contentObject });
   };
 
-  const showSaveFeedback = (type, text) => {
+  const showLinkCopiedFeedback = () => {
     if (!isStandaloneWindow) {
       return;
     }
-    if (saveFeedbackTimerRef.current) {
-      clearTimeout(saveFeedbackTimerRef.current);
+    if (linkCopiedTimerRef.current) {
+      clearTimeout(linkCopiedTimerRef.current);
     }
-    setSaveFeedback({ type, text });
-    saveFeedbackTimerRef.current = setTimeout(() => {
-      setSaveFeedback(null);
-      saveFeedbackTimerRef.current = null;
+    setLinkCopiedFeedback(true);
+    linkCopiedTimerRef.current = setTimeout(() => {
+      setLinkCopiedFeedback(false);
+      linkCopiedTimerRef.current = null;
     }, 2500);
+  };
+
+  const hasUnsavedChanges = () => {
+    const current = localPageObjectRef.current || localPageObject;
+    if (!current || current.Deleted) return false;
+    if (current.pageId == null) return true;
+    const currentContent = contentObjectRef.current || current.contentObject;
+    return computeNoteSignature(currentContent, current.pinned) !== lastSavedSignatureRef.current;
+  };
+
+  const triggerAutosaveNow = () => {
+    clearAutosaveTimers();
+    if (isUnmountedRef.current) return;
+    if (localPageObjectRef.current?.Deleted) return;
+    if (uploadCountRef.current > 0) {
+      pendingAutosaveAfterFlightRef.current = true;
+      return;
+    }
+    if (!hasUnsavedChanges()) {
+      return;
+    }
+    if (saveRef.current) {
+      saveRef.current(null, null, { silent: true }).catch(() => {
+        // Error state is already shown in the note header status
+      });
+    }
+  };
+
+  const scheduleAutosave = () => {
+    if (isUnmountedRef.current || localPageObjectRef.current?.Deleted) {
+      return;
+    }
+    setSaveStatus((prev) => (prev === "saving" ? prev : "dirty"));
+    if (inFlightSaveRef.current) {
+      pendingAutosaveAfterFlightRef.current = true;
+      return;
+    }
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      triggerAutosaveNow();
+    }, AUTOSAVE_DEBOUNCE_MS);
+
+    if (!maxWaitTimerRef.current) {
+      maxWaitTimerRef.current = setTimeout(() => {
+        maxWaitTimerRef.current = null;
+        triggerAutosaveNow();
+      }, AUTOSAVE_MAX_WAIT_MS);
+    }
   };
 
   const edit = () => {
     const latestContent = contentObjectRef.current || localPageObject.contentObject;
-    setLocalPageObject({ ...localPageObject, contentObject: latestContent, mode: "edit" });
+    const nextPage = { ...localPageObject, contentObject: latestContent, mode: "edit" };
+    localPageObjectRef.current = nextPage;
+    setLocalPageObject(nextPage);
+    if (nextPage.pageId != null) {
+      lastSavedSignatureRef.current = computeNoteSignature(latestContent, nextPage.pinned);
+    }
     if (typeof onModeChange === "function") {
       onModeChange("edit");
     }
@@ -699,67 +798,150 @@ function Page({
   // 	setLocalPageObject(prevlocalPageObject => ({ ...prevlocalPageObject, notesList: newNotesList }));
   // }
 
-  const save = async (overrideContentObject = null, basePageOverride = null) => {
-    let eventSum = undefined; //we need it to keep mode=edit, which is not returned from server
-    const currentPageObj = basePageOverride || localPageObjectRef.current || localPageObject;
-    const latestContentObject =
-      overrideContentObject || contentObjectRef.current || currentPageObj.contentObject;
-    contentObjectRef.current = latestContentObject;
-    const pageToSave = {
-      ...currentPageObj,
-      contentObject: latestContentObject,
-      contentType: "Slate",
-      content: JSON.stringify(latestContentObject),
-      plainText: Common.getPlainTextFromSlateStructure(latestContentObject),
-    };
-    try {
-      if (pageToSave.pageId == null) {
-        let savedEvent = await apiService.savePage(pageToSave);
+  const save = async (overrideContentObject = null, basePageOverride = null, options = {}) => {
+    const { silent = false } = options || {};
+    clearAutosaveTimers();
 
-        eventSum = { ...pageToSave, ...savedEvent, mode: pageToSave.mode };
-        localPageObjectRef.current = eventSum;
-        setLocalPageObject(eventSum);
-      } else {
-        let updatedRes = await apiService.updateJournal(pageToSave);
-        eventSum = {
-          ...pageToSave,
-          isOfflinePending: Boolean(updatedRes?.isOfflinePending),
+    if (inFlightSaveRef.current) {
+      if (silent && !overrideContentObject && !basePageOverride) {
+        pendingAutosaveAfterFlightRef.current = true;
+        return inFlightSaveRef.current;
+      }
+      try {
+        await inFlightSaveRef.current;
+      } catch {
+        // Proceed with the explicit save using latest local state
+      }
+    }
+
+    const executeSave = async () => {
+      let eventSum = undefined; // we need it to keep mode=edit, which is not returned from server
+      const currentPageObj = basePageOverride
+        ? { ...(localPageObjectRef.current || localPageObject), ...basePageOverride }
+        : localPageObjectRef.current || localPageObject;
+      const latestContentObject =
+        overrideContentObject || contentObjectRef.current || currentPageObj.contentObject;
+      if (overrideContentObject) {
+        contentObjectRef.current = latestContentObject;
+      }
+      const savingSignature = computeNoteSignature(latestContentObject, currentPageObj.pinned);
+      const { autoCreate: _ignoredAutoCreate, ...cleanBase } = currentPageObj;
+      const pageToSave = {
+        ...cleanBase,
+        contentObject: latestContentObject,
+        contentType: "Slate",
+        content: JSON.stringify(latestContentObject),
+        plainText: Common.getPlainTextFromSlateStructure(latestContentObject),
+      };
+
+      if (!isUnmountedRef.current) {
+        setSaveStatus("saving");
+      }
+
+      try {
+        if (pageToSave.pageId == null) {
+          let savedEvent = silent
+            ? await apiService.savePage(pageToSave, { silent: true })
+            : await apiService.savePage(pageToSave);
+
+          eventSum = { ...pageToSave, ...savedEvent, mode: pageToSave.mode };
+        } else {
+          let updatedRes = silent
+            ? await apiService.updateJournal(pageToSave, { silent: true })
+            : await apiService.updateJournal(pageToSave);
+          eventSum = {
+            ...pageToSave,
+            isOfflinePending: Boolean(updatedRes?.isOfflinePending),
+          };
+        }
+
+        lastSavedSignatureRef.current = savingSignature;
+
+        // Preserve any keystrokes or mode changes made while the request was in flight
+        const liveContent = contentObjectRef.current || eventSum.contentObject;
+        const livePinned = Boolean(localPageObjectRef.current?.pinned ?? eventSum.pinned);
+        const liveMode = localPageObjectRef.current?.mode ?? eventSum.mode;
+        const nextLocalState = {
+          ...eventSum,
+          contentObject: liveContent,
+          pinned: livePinned,
+          mode: liveMode,
         };
-        localPageObjectRef.current = eventSum;
-        setLocalPageObject(eventSum);
+        localPageObjectRef.current = nextLocalState;
+        if (!isUnmountedRef.current) {
+          setLocalPageObject(nextLocalState);
+          setLastSavedAt(new Date());
+          if (liveMode === "readonly" && pageToSave.mode === "readonly") {
+            setReadonlyVersion((v) => v + 1);
+          }
+        }
+
+        if (typeof updatePageInList === "function") {
+          updatePageInList(eventSum);
+        }
+
+        broadcastNoteUpdate({
+          type: "PAGE_UPDATED",
+          page: {
+            pageId: eventSum.pageId,
+            journalId: eventSum.journalId,
+            subject: eventSum.subject,
+            content: eventSum.content,
+            contentType: eventSum.contentType,
+            plainText: eventSum.plainText,
+            pinned: eventSum.pinned,
+            date: eventSum.date,
+            isOfflinePending: eventSum.isOfflinePending,
+          },
+        });
+
+        const liveSignatureAfterSave = computeNoteSignature(liveContent, livePinned);
+        if (!isUnmountedRef.current) {
+          if (liveSignatureAfterSave !== savingSignature) {
+            setSaveStatus("dirty");
+          } else {
+            setSaveStatus(eventSum.isOfflinePending ? "offline" : "saved");
+          }
+        }
+
+        return eventSum;
+      } catch (err) {
+        if (!isUnmountedRef.current) {
+          setSaveStatus("error");
+        }
+        throw err;
       }
-      if (pageToSave.mode === "readonly") {
-        setReadonlyVersion((v) => v + 1);
+    };
+
+    const promise = executeSave();
+    inFlightSaveRef.current = promise;
+
+    try {
+      return await promise;
+    } finally {
+      if (inFlightSaveRef.current === promise) {
+        inFlightSaveRef.current = null;
       }
-      if (typeof updatePageInList === "function") {
-        updatePageInList(eventSum);
+      if (!isUnmountedRef.current && !localPageObjectRef.current?.Deleted) {
+        const shouldFollowUp = pendingAutosaveAfterFlightRef.current;
+        pendingAutosaveAfterFlightRef.current = false;
+        if (shouldFollowUp && !(uploadCountRef.current > 0) && hasUnsavedChanges()) {
+          save(null, null, { silent: true }).catch(() => {});
+        } else if (hasUnsavedChanges() && localPageObjectRef.current?.mode === "edit") {
+          scheduleAutosave();
+        }
       }
-      broadcastNoteUpdate({
-        type: "PAGE_UPDATED",
-        page: {
-          pageId: eventSum.pageId,
-          journalId: eventSum.journalId,
-          subject: eventSum.subject,
-          content: eventSum.content,
-          contentType: eventSum.contentType,
-          plainText: eventSum.plainText,
-          pinned: eventSum.pinned,
-          date: eventSum.date,
-          isOfflinePending: eventSum.isOfflinePending,
-        },
-      });
-      showSaveFeedback(
-        "success",
-        eventSum.isOfflinePending ? "Saved offline" : "Saved"
-      );
-      return eventSum;
-    } catch (err) {
-      showSaveFeedback("error", "Save failed");
-      throw err;
     }
   };
 
   const ensurePageSavedForGetTask = async () => {
+    if (inFlightSaveRef.current) {
+      try {
+        await inFlightSaveRef.current;
+      } catch {
+        // Fall through to explicit save below
+      }
+    }
     const currentPageObj = localPageObjectRef.current || localPageObject;
     if (currentPageObj.pageId != null) {
       return currentPageObj;
@@ -787,6 +969,11 @@ function Page({
   };
 
   const close = () => {
+    clearAutosaveTimers();
+    const shouldFlush =
+      localPageObjectRef.current?.mode === "edit" &&
+      !(uploadCountRef.current > 0) &&
+      hasUnsavedChanges();
     const latestContentObject = contentObjectRef.current || localPageObject.contentObject;
     const nextPage = { ...localPageObject, contentObject: latestContentObject, mode: "readonly" };
     localPageObjectRef.current = nextPage;
@@ -795,24 +982,41 @@ function Page({
     if (typeof onModeChange === "function") {
       onModeChange("readonly");
     }
+    if (shouldFlush && saveRef.current) {
+      saveRef.current(latestContentObject, nextPage, { silent: true }).catch(() => {});
+    }
   };
 
   const deletePage = async () => {
-    await apiService.deleteMeeting(localPageObject.pageId);
-    const deletedObj = { ...localPageObject, Deleted: true };
+    clearAutosaveTimers();
+    pendingAutosaveAfterFlightRef.current = false;
+    if (inFlightSaveRef.current) {
+      try {
+        await inFlightSaveRef.current;
+      } catch {
+        // Ignore failed create/update before delete
+      }
+    }
+    const targetPage = localPageObjectRef.current || localPageObject;
+    if (targetPage?.pageId != null) {
+      await apiService.deleteMeeting(targetPage.pageId);
+    }
+    const deletedObj = { ...targetPage, Deleted: true };
+    localPageObjectRef.current = deletedObj;
     setLocalPageObject(deletedObj);
     if (typeof updatePageInList === "function") {
       updatePageInList(deletedObj);
     }
-    if (localPageObject?.pageId != null) {
+    if (targetPage?.pageId != null) {
       broadcastNoteUpdate({
         type: "PAGE_DELETED",
-        pageId: localPageObject.pageId,
+        pageId: targetPage.pageId,
       });
     }
   };
 
   const removePageFromList = (page) => {
+    clearAutosaveTimers();
     page.Deleted = true;
     if (typeof updatePageInList === "function") {
       updatePageInList(page);
@@ -844,7 +1048,7 @@ function Page({
       const fullUrl = Common.getPagePublicUrl(result);
       await Common.copyTextToClipboard(fullUrl);
       statusService.success("Page public link copied to clipboard!");
-      showSaveFeedback("success", "Link copied");
+      showLinkCopiedFeedback();
     }
   };
 
@@ -863,22 +1067,88 @@ function Page({
 
   const saveRef = useRef(null);
   saveRef.current = save;
+  const triggerAutosaveNowRef = useRef(null);
+  triggerAutosaveNowRef.current = triggerAutosaveNow;
 
+  // Immediately persist newly created notes (marked with autoCreate) on mount
   useEffect(() => {
-    if (!isStandaloneWindow || localPageObject?.mode === "readonly") {
+    if (
+      page?.autoCreate &&
+      localPageObjectRef.current?.pageId == null &&
+      !autoCreatedRef.current
+    ) {
+      autoCreatedRef.current = true;
+      if (saveRef.current) {
+        saveRef.current(null, null, { silent: true }).catch(() => {});
+      }
+    }
+  }, [page?.autoCreate, page?.frontendId]);
+
+  // Resume deferred autosave once image uploads finish
+  useEffect(() => {
+    if (!(uploadCount > 0) && pendingAutosaveAfterFlightRef.current && !inFlightSaveRef.current) {
+      pendingAutosaveAfterFlightRef.current = false;
+      if (triggerAutosaveNowRef.current) {
+        triggerAutosaveNowRef.current();
+      }
+    }
+  }, [uploadCount]);
+
+  // Ctrl+S / Cmd+S shortcut while editing (in both main window and popup)
+  useEffect(() => {
+    if (localPageObject?.mode === "readonly") {
       return undefined;
     }
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || "").toLowerCase() === "s") {
         e.preventDefault();
-        if (uploadCount === 0 && saveRef.current) {
-          saveRef.current();
+        if (!(uploadCountRef.current > 0) && saveRef.current) {
+          saveRef.current().catch(() => {});
         }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isStandaloneWindow, localPageObject?.mode, uploadCount]);
+  }, [localPageObject?.mode]);
+
+  // Flush pending autosave when tab is hidden / closed, and warn on beforeunload if unsaved/saving
+  useEffect(() => {
+    if (localPageObject?.mode === "readonly") {
+      return undefined;
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden" && triggerAutosaveNowRef.current) {
+        triggerAutosaveNowRef.current();
+      }
+    };
+    const handlePageHide = () => {
+      if (triggerAutosaveNowRef.current) {
+        triggerAutosaveNowRef.current();
+      }
+    };
+    const handleBeforeUnload = (e) => {
+      if (
+        inFlightSaveRef.current ||
+        saveStatus === "dirty" ||
+        saveStatus === "saving" ||
+        saveStatus === "error"
+      ) {
+        if (triggerAutosaveNowRef.current) {
+          triggerAutosaveNowRef.current();
+        }
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [localPageObject?.mode, saveStatus]);
 
   const hasSavedPageId = (localPageObject?.pageId || page?.pageId) != null;
 
@@ -1097,19 +1367,58 @@ function Page({
 
   const contentChanged = (contentObject) => {
     contentObjectRef.current = contentObject;
-    localPageObject.contentObject = contentObject;
+    localPageObjectRef.current = {
+      ...localPageObjectRef.current,
+      contentObject,
+    };
     if (journalTreeContext?.debug) {
       setLocalPageObject((prev) => ({ ...prev, contentObject }));
+    }
+    if (localPageObjectRef.current?.mode === "edit") {
+      const nextSignature = computeNoteSignature(
+        contentObject,
+        localPageObjectRef.current?.pinned
+      );
+      if (nextSignature !== lastSavedSignatureRef.current) {
+        scheduleAutosave();
+      }
     }
   };
 
   const togglePinned = () => {
-    const newPinned = !Boolean(localPageObject?.pinned);
+    const newPinned = !Boolean(localPageObjectRef.current?.pinned ?? localPageObject?.pinned);
     const latestContentObject = contentObjectRef.current || localPageObject.contentObject;
-    localPageObject.pinned = newPinned;
-    localPageObject.contentObject = latestContentObject;
-    setLocalPageObject({ ...localPageObject, contentObject: latestContentObject, pinned: newPinned });
+    const nextPage = {
+      ...(localPageObjectRef.current || localPageObject),
+      contentObject: latestContentObject,
+      pinned: newPinned,
+    };
+    localPageObjectRef.current = nextPage;
+    setLocalPageObject(nextPage);
+    if (!(uploadCountRef.current > 0) && saveRef.current) {
+      saveRef.current(latestContentObject, nextPage, { silent: true }).catch(() => {});
+    } else {
+      scheduleAutosave();
+    }
   };
+
+  const formattedLastSaved = lastSavedAt ? moment(lastSavedAt).format("HH:mm:ss") : null;
+  let saveStatusLabel = null;
+  if (saveStatus === "saving") {
+    saveStatusLabel = "saving...";
+  } else if (saveStatus === "error") {
+    saveStatusLabel = formattedLastSaved
+      ? `save failed, last saved ${formattedLastSaved}`
+      : "save failed";
+  } else if (saveStatus === "dirty") {
+    saveStatusLabel = formattedLastSaved
+      ? `unsaved, last saved ${formattedLastSaved}`
+      : "unsaved...";
+  } else if (saveStatus === "offline" && formattedLastSaved) {
+    saveStatusLabel = `last saved offline ${formattedLastSaved}`;
+  } else if (saveStatus === "saved" && formattedLastSaved) {
+    saveStatusLabel = `last saved ${formattedLastSaved}`;
+  }
 
   const getComponent2 = () => {
     if (localPageObject != null && localPageObject.Deleted !== true) {
@@ -1117,7 +1426,7 @@ function Page({
         <div
           ref={cardRef}
           id={localPageObject.pageId != null ? `journal-page-${localPageObject.pageId}` : undefined}
-          key={localPageObject.pageId || localPageObject.frontendId}
+          key={localPageObject.frontendId || localPageObject.pageId}
           className={`journal-note-card report-plate-editor ${
             isHighlighted ? "journal-note-card--highlighted" : ""
           } ${isStandaloneWindow ? "journal-note-card--standalone" : ""}`}
@@ -1193,26 +1502,42 @@ function Page({
               )}
             </Box>
             <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-              {isStandaloneWindow && saveFeedback && (
+              {isStandaloneWindow && linkCopiedFeedback && (
                 <Chip
-                  icon={
-                    saveFeedback.type === "success" ? (
-                      <CheckCircleOutlineIcon style={{ fontSize: "0.85rem" }} />
-                    ) : undefined
-                  }
-                  label={saveFeedback.text}
+                  icon={<CheckCircleOutlineIcon style={{ fontSize: "0.85rem" }} />}
+                  label="Link copied"
                   size="small"
-                  color={saveFeedback.type === "error" ? "error" : "success"}
+                  color="success"
                   variant="outlined"
                   sx={{ height: 22, fontSize: "0.72rem", fontWeight: 600 }}
                 />
               )}
-              {page.date && (
+              {effectiveDate && (
                 <Tooltip title={dtDescription}>
                   <Typography variant="caption" sx={{ color: "#888", fontSize: "0.75rem", lineHeight: 1 }}>
                     {dtFormated}
                   </Typography>
                 </Tooltip>
+              )}
+              {saveStatusLabel && (
+                <Typography
+                  variant="caption"
+                  data-testid="page-save-status"
+                  sx={{
+                    fontSize: "0.75rem",
+                    lineHeight: 1,
+                    color:
+                      saveStatus === "error"
+                        ? "#d32f2f"
+                        : saveStatus === "saving"
+                          ? "#1976d2"
+                          : saveStatus === "dirty"
+                            ? "#ed6c02"
+                            : "#2e7d32",
+                  }}
+                >
+                  ({saveStatusLabel})
+                </Typography>
               )}
             </Box>
           </Box>

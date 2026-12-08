@@ -297,14 +297,17 @@ async function unarchiveJournal(journalId) {
   }
 }
 
-async function savePage(page) {
+async function savePage(page, options = {}) {
+  const { silent = false } = options || {};
   if (
     (typeof navigator !== "undefined" && !navigator.onLine) ||
     Number(page.journalId) < 0 ||
     (page.pageId != null && Number(page.pageId) < 0)
   ) {
     const offlineSaved = await offlineService.savePageOffline(page);
-    statusService.warn("Offline: new note saved locally (queued for sync)");
+    if (!silent) {
+      statusService.warn("Offline: new note saved locally (queued for sync)");
+    }
     return offlineSaved;
   }
 
@@ -318,11 +321,13 @@ async function savePage(page) {
   };
 
   try {
-    const saved = await invokeCallWithToast(
-      call,
-      "Creating new Journal Item",
-      "New Journal Item created"
-    );
+    const saved = silent
+      ? await invokeCall(call)
+      : await invokeCallWithToast(
+          call,
+          "Creating new Journal Item",
+          "New Journal Item created"
+        );
     if (saved && saved.pageId != null) {
       await offlineService.replaceTempPageWithServerPage(saved.pageId, saved);
     }
@@ -331,8 +336,15 @@ async function savePage(page) {
     if (isOfflineOrNetworkError(error)) {
       offlineService.setOnlineStatus(false);
       const offlineSaved = await offlineService.savePageOffline(page);
-      statusService.warn("Offline: new note saved locally (queued for sync)");
+      if (!silent) {
+        statusService.warn("Offline: new note saved locally (queued for sync)");
+      }
       return offlineSaved;
+    }
+    if (silent) {
+      const enrichedError = normalizeApiError(error);
+      statusService.error(enrichedError.apiMessage);
+      throw enrichedError;
     }
     throw error;
   }
@@ -381,14 +393,17 @@ async function fetchMeeting(id) {
   }
 }
 
-async function updateJournal(meeting) {
+async function updateJournal(meeting, options = {}) {
+  const { silent = false } = options || {};
   if (
     (typeof navigator !== "undefined" && !navigator.onLine) ||
     Number(meeting.pageId) < 0 ||
     Number(meeting.journalId) < 0
   ) {
     const updated = await offlineService.updatePageOffline(meeting);
-    statusService.warn("Offline: note update saved locally (queued for sync)");
+    if (!silent) {
+      statusService.warn("Offline: note update saved locally (queued for sync)");
+    }
     return updated;
   }
 
@@ -402,11 +417,13 @@ async function updateJournal(meeting) {
   };
 
   try {
-    const res = await invokeCallWithToast(
-      call,
-      "Updating Journal Item",
-      "Journal Item Updated"
-    );
+    const res = silent
+      ? await invokeCall(call)
+      : await invokeCallWithToast(
+          call,
+          "Updating Journal Item",
+          "Journal Item Updated"
+        );
     if (meeting && meeting.pageId != null) {
       await offlineService.replaceTempPageWithServerPage(meeting.pageId, {
         ...meeting,
@@ -418,8 +435,15 @@ async function updateJournal(meeting) {
     if (isOfflineOrNetworkError(error)) {
       offlineService.setOnlineStatus(false);
       const updated = await offlineService.updatePageOffline(meeting);
-      statusService.warn("Offline: note update saved locally (queued for sync)");
+      if (!silent) {
+        statusService.warn("Offline: note update saved locally (queued for sync)");
+      }
       return updated;
+    }
+    if (silent) {
+      const enrichedError = normalizeApiError(error);
+      statusService.error(enrichedError.apiMessage);
+      throw enrichedError;
     }
     throw error;
   }
