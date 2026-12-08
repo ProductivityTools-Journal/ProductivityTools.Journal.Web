@@ -569,7 +569,24 @@ function Page({
 
   const journalTreeContext = useContext(JournalTreeContext);
 
+  const isFirstSyncEffectRef = useRef(true);
+  const lastSyncVersionRef = useRef(page?.syncVersion || 0);
+
   useEffect(() => {
+    const incomingSyncVersion = page?.syncVersion || 0;
+    const isExternalSync = incomingSyncVersion !== lastSyncVersionRef.current;
+    lastSyncVersionRef.current = incomingSyncVersion;
+
+    if (isFirstSyncEffectRef.current) {
+      isFirstSyncEffectRef.current = false;
+      return;
+    }
+
+    // Do not clobber active editing in this window when an update arrives from another window
+    if (isExternalSync && localPageObjectRef.current?.mode === "edit") {
+      return;
+    }
+
     let pageContentObject = null;
     if (page.contentType === "Slate") {
       try {
@@ -582,15 +599,32 @@ function Page({
     }
 
     contentObjectRef.current = pageContentObject;
+    const nextMode = isExternalSync
+      ? localPageObjectRef.current?.mode || "readonly"
+      : page.mode === undefined
+        ? "readonly"
+        : page.mode;
     let x = {
       ...page,
       contentObject: pageContentObject,
       contentType: "Slate",
-      mode: page.mode === undefined ? "readonly" : page.mode,
+      mode: nextMode,
     };
     localPageObjectRef.current = x;
     setLocalPageObject(x);
-  }, [page.pageId, page.frontendId, page.mode, page.content, page.contentType]);
+    if (nextMode === "readonly") {
+      setReadonlyVersion((v) => v + 1);
+    }
+  }, [
+    page.pageId,
+    page.frontendId,
+    page.mode,
+    page.content,
+    page.contentType,
+    page.pinned,
+    page.subject,
+    page.syncVersion,
+  ]);
 
   useEffect(() => {
     setJournalPath(journalTreeContext.findPath(page.journalId));
@@ -1225,8 +1259,8 @@ function Page({
             </Box>
           </Box>
           <Plate
-            id={`plate-${localPageObject.frontendId || localPageObject.pageId}`}
-            key={`${localPageObject.frontendId || localPageObject.pageId}-${localPageObject.mode}-${readonly() ? `${readonlyVersion}-${localPageObject?.content?.length || page?.content?.length || 0}` : "edit"}`}
+            id={`plate-${localPageObject.frontendId || localPageObject.pageId}${readonly() ? `-ro-${readonlyVersion}` : "-edit"}`}
+            key={`${localPageObject.frontendId || localPageObject.pageId}-${localPageObject.mode}-${readonly() ? readonlyVersion : "edit"}`}
             initialValue={contentObjectRef.current || localPageObject.contentObject || [{ type: "p", children: [{ text: "" }] }]}
             onChange={contentChanged}
             plugins={platePlugins}

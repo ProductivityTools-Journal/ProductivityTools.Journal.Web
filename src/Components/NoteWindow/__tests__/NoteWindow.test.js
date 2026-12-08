@@ -91,8 +91,13 @@ jest.mock("Components/Page/ToolbarButtons", () => ({
 jest.mock("@udecode/plate", () => {
   const noopPlugin = () => ({});
   return {
-    Plate: ({ readOnly, firstChildren }) => (
-      <div data-testid="plate-editor" data-readonly={String(Boolean(readOnly))}>
+    Plate: ({ id, readOnly, initialValue, firstChildren }) => (
+      <div
+        data-testid="plate-editor"
+        data-plate-id={id}
+        data-readonly={String(Boolean(readOnly))}
+        data-content={JSON.stringify(initialValue)}
+      >
         {firstChildren}
       </div>
     ),
@@ -145,6 +150,8 @@ import {
   buildNoteWindowUrl,
   openNoteInNewWindow,
   isLightweightNoteRoute,
+  subscribeNoteUpdates,
+  NOTE_UPDATES_STORAGE_KEY,
 } from "utils/noteWindowUtils";
 import { JournalTreeContext } from "Components/JournalContext";
 
@@ -297,5 +304,90 @@ describe("Open in new window button and lightweight NoteWindow", () => {
       container.querySelector('[data-testid="plate-editor"]').getAttribute("data-readonly")
     ).toBe("true");
     expect(container.querySelector('[data-testid="heading-toolbar"]')).toBeNull();
+  });
+
+  test("Page refreshes Plate with a new Plate store id on external sync even for same-length edits and after Edit->Close", () => {
+    const ctxValue = {
+      journalTree: null,
+      findPath: () => "Work",
+      resolveGetTaskInbox: () => null,
+      findKorzen: () => null,
+      debug: false,
+    };
+
+    const initialContent = JSON.stringify([
+      { type: "title", children: [{ text: "Sprint Planning" }] },
+      { type: "p", children: [{ text: "AAAA" }] },
+    ]);
+    const sameLengthUpdatedContent = JSON.stringify([
+      { type: "title", children: [{ text: "Sprint Planning" }] },
+      { type: "p", children: [{ text: "BBBB" }] },
+    ]);
+
+    act(() => {
+      root.render(
+        <JournalTreeContext.Provider value={ctxValue}>
+          <Page
+            page={{ ...samplePage, frontendId: "fe-42", content: initialContent, mode: "readonly" }}
+            updatePageInList={jest.fn()}
+          />
+        </JournalTreeContext.Provider>
+      );
+    });
+
+    const plateBefore = container.querySelector('[data-testid="plate-editor"]');
+    const plateIdBefore = plateBefore.getAttribute("data-plate-id");
+    expect(plateBefore.getAttribute("data-content")).toContain("AAAA");
+
+    // Simulate external update arriving via PageList (even if stale page.mode === "edit" was present)
+    act(() => {
+      root.render(
+        <JournalTreeContext.Provider value={ctxValue}>
+          <Page
+            page={{
+              ...samplePage,
+              frontendId: "fe-42",
+              content: sameLengthUpdatedContent,
+              mode: "edit",
+              syncVersion: 1,
+            }}
+            updatePageInList={jest.fn()}
+          />
+        </JournalTreeContext.Provider>
+      );
+    });
+
+    const plateAfter = container.querySelector('[data-testid="plate-editor"]');
+    expect(plateAfter.getAttribute("data-readonly")).toBe("true");
+    expect(plateAfter.getAttribute("data-plate-id")).not.toBe(plateIdBefore);
+    expect(plateAfter.getAttribute("data-content")).toContain("BBBB");
+  });
+
+  test("subscribeNoteUpdates receives storage events from another window and deduplicates eventId", () => {
+    const received = [];
+    const unsubscribe = subscribeNoteUpdates((msg) => received.push(msg));
+
+    const payload = JSON.stringify({
+      type: "PAGE_UPDATED",
+      eventId: "other-win-1",
+      sourceWindowId: "other-window-id",
+      page: { pageId: 42, content: "[]" },
+    });
+
+    const dispatchStorage = () => {
+      const ev = new Event("storage");
+      Object.defineProperty(ev, "key", { value: NOTE_UPDATES_STORAGE_KEY });
+      Object.defineProperty(ev, "newValue", { value: payload });
+      window.dispatchEvent(ev);
+    };
+
+    try {
+      dispatchStorage();
+      dispatchStorage(); // duplicate eventId must be ignored
+      expect(received).toHaveLength(1);
+      expect(received[0].page.pageId).toBe(42);
+    } finally {
+      unsubscribe();
+    }
   });
 });

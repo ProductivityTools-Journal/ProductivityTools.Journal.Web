@@ -9,6 +9,7 @@ import { v4 as uuid } from "uuid";
 import * as apiService from "services/apiService";
 import * as Common from "../Common.js";
 import Page from "Components/Page";
+import { subscribeNoteUpdates } from "utils/noteWindowUtils";
 import { auth } from "../../Session/firebase";
 import { useAuth } from "../../Session/AuthContext";
 import { JournalTreeContextProvider, JournalTreeContext } from "../JournalContext";
@@ -133,6 +134,30 @@ function NoteWindowContent() {
     const title = extractNoteWindowTitle(page);
     document.title = title === "Journal" ? "Journal" : `${title} — Journal`;
   }, [page]);
+
+  // Also refresh this standalone window if the note is saved/deleted in the main window
+  useEffect(() => {
+    const numericId = Number(pageId);
+    if (!pageId || Number.isNaN(numericId)) {
+      return undefined;
+    }
+    return subscribeNoteUpdates((msg) => {
+      if (msg.type === "PAGE_DELETED" && Number(msg.pageId) === numericId) {
+        setDeleted(true);
+        setPage(null);
+      } else if (msg.type === "PAGE_UPDATED" && Number(msg.page?.pageId) === numericId) {
+        setPage((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...msg.page,
+                syncVersion: (prev.syncVersion || 0) + 1,
+              }
+            : prev
+        );
+      }
+    });
+  }, [pageId]);
 
   const handlePageUpdated = useCallback((updatedPage) => {
     if (!updatedPage) return;
