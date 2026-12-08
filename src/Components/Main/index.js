@@ -1,6 +1,7 @@
 import React, { useState, useContext, useEffect, useRef, useCallback } from "react";
 import Tree from "Components/Tree";
 import PageList from "Components/PageList";
+import DragAutoScroll from "./DragAutoScroll";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -424,6 +425,7 @@ function MainContent({ debug, setDebug }) {
         </div>
       </div>
       <DndProvider backend={HTML5Backend}>
+        <DragAutoScroll />
         <div
           style={{
             display: "flex",
@@ -438,18 +440,9 @@ function MainContent({ debug, setDebug }) {
           }}
         >
           <div
+            className="journal-tree-sidebar"
             style={{
               display: showTree ? "block" : "none",
-              width: "360px",
-              minWidth: "280px",
-              maxWidth: "100%",
-              flexShrink: 0,
-              backgroundColor: "#ffffff",
-              borderRadius: "8px",
-              border: "1px solid #e0e0e0",
-              boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
-              padding: "16px",
-              boxSizing: "border-box",
             }}
           >
             <Tree

@@ -4,13 +4,16 @@ import Button from "@mui/material/Button";
 import AnchorIcon from "@mui/icons-material/Anchor";
 
 export default function PageAnchor({ page, removePageFromList, size = "small" }) {
-  const [{ isDragging }, drag] = useDrag(() => ({
-    type: "page",
-    item: { page: page, removePageFromList: removePageFromList },
-    collect: (monitor) => ({
-      isDragging: !!monitor.isDragging(),
+  const [{ isDragging }, drag] = useDrag(
+    () => ({
+      type: "page",
+      item: { page: page, removePageFromList: removePageFromList },
+      collect: (monitor) => ({
+        isDragging: !!monitor.isDragging(),
+      }),
     }),
-  }));
+    [page, removePageFromList]
+  );
 
   return (
     <Button
