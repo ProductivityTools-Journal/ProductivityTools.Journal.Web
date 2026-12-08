@@ -275,7 +275,8 @@ describe("Open in new window button and lightweight NoteWindow", () => {
     );
     expect(buttonTexts).not.toContain("Anchor");
     expect(buttonTexts).not.toContain("Open in new window");
-    expect(buttonTexts).toContain("Edit");
+    expect(buttonTexts.filter((t) => t === "Edit")).toHaveLength(1);
+    expect(container.textContent).not.toContain("View only");
 
     // Switch to Edit mode
     const editBtn = Array.from(container.querySelectorAll("button")).find(

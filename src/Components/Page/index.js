@@ -1207,27 +1207,6 @@ function Page({
                   sx={{ height: 22, fontSize: "0.72rem", fontWeight: 600 }}
                 />
               )}
-              {isStandaloneWindow && readonly() && (
-                <>
-                  <Chip
-                    icon={<VisibilityOutlinedIcon style={{ fontSize: "0.82rem" }} />}
-                    label="View only"
-                    size="small"
-                    variant="outlined"
-                    sx={{ height: 22, fontSize: "0.72rem", color: "#555", borderColor: "#d0d7de" }}
-                  />
-                  <Button
-                    variant="outlined"
-                    color="primary"
-                    size="small"
-                    startIcon={<EditIcon style={{ fontSize: "0.85rem" }} />}
-                    onClick={edit}
-                    sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
-                  >
-                    Edit
-                  </Button>
-                </>
-              )}
               {page.date && (
                 <Tooltip title={dtDescription}>
                   <Typography variant="caption" sx={{ color: "#888", fontSize: "0.75rem", lineHeight: 1 }}>
