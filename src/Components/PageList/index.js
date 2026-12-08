@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useContext, useRef, useMemo, useCallback } from "react";
-import Page from "Components/Page";
+import Page, { NOTE_UPDATES_CHANNEL } from "Components/Page";
 import HighlightedText from "Components/HighlightedText";
 import * as apiService from "services/apiService";
 import offlineService from "services/offlineService";
@@ -87,6 +87,47 @@ export default function PageList({
       setRefreshTick((t) => t + 1);
     });
     return unsub;
+  }, []);
+
+  // Sync edits/deletions performed in a popped-out note window back into the list
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") {
+      return undefined;
+    }
+    let channel;
+    try {
+      channel = new BroadcastChannel(NOTE_UPDATES_CHANNEL);
+      channel.onmessage = (event) => {
+        const msg = event?.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "PAGE_DELETED" && msg.pageId != null) {
+          setPages((prev) =>
+            prev.filter((p) => p.pageId == null || Number(p.pageId) !== Number(msg.pageId))
+          );
+        } else if (msg.type === "PAGE_UPDATED" && msg.page?.pageId != null) {
+          setPages((prev) =>
+            prev.map((p) => {
+              if (p.pageId != null && Number(p.pageId) === Number(msg.page.pageId)) {
+                if (p.mode === "edit") {
+                  return p;
+                }
+                return { ...p, ...msg.page };
+              }
+              return p;
+            })
+          );
+        }
+      };
+    } catch {
+      return undefined;
+    }
+    return () => {
+      try {
+        channel.close();
+      } catch {
+        // ignore
+      }
+    };
   }, []);
 
   // Global Ctrl+K / Cmd+K shortcut to focus search

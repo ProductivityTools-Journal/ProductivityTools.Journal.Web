@@ -15,6 +15,9 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ShareIcon from "@mui/icons-material/Share";
 import PushPinIcon from "@mui/icons-material/PushPin";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
+import OpenInNewIcon from "@mui/icons-material/OpenInNew";
+import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
+import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import moment from "moment";
 import NotesLabel from "Components/NotesLabel";
 import Notes from "Components/Notes";
@@ -88,6 +91,14 @@ import {
   subscribeUploadCount,
 } from "services/imageService";
 import { tokenizeSearchQuery, findMatchRanges } from "utils/searchUtils";
+import {
+  NOTE_UPDATES_CHANNEL,
+  buildNoteWindowUrl,
+  openNoteInNewWindow,
+  broadcastNoteUpdate,
+} from "utils/noteWindowUtils";
+
+export { NOTE_UPDATES_CHANNEL, buildNoteWindowUrl, openNoteInNewWindow };
 
 const SearchHighlightLeaf = ({ children }) => (
   <mark className="journal-search-mark">{children}</mark>
@@ -471,7 +482,15 @@ function PlateEditorBridge({ onEditorReady }) {
   return null;
 }
 
-function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHighlight }) {
+function Page({
+  page,
+  updatePageInList,
+  isHighlighted,
+  highlightQuery,
+  onClearHighlight,
+  isStandaloneWindow = false,
+  onModeChange,
+}) {
   //const { meeting, ...rest } = props;
   const [localPageObject, setLocalPageObject] = useState(() => {
     let pageContentObject = null;
@@ -495,6 +514,8 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
   const [journalPath, setJournalPath] = useState();
   const [uploadCount, setUploadCount] = useState(() => getActiveUploadCount());
   const [readonlyVersion, setReadonlyVersion] = useState(0);
+  const [saveFeedback, setSaveFeedback] = useState(null);
+  const saveFeedbackTimerRef = useRef(null);
   const contentObjectRef = useRef(localPageObject?.contentObject);
   const localPageObjectRef = useRef(localPageObject);
   localPageObjectRef.current = localPageObject;
@@ -572,9 +593,16 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
   }, [page.pageId, page.frontendId, page.mode, page.content, page.contentType]);
 
   useEffect(() => {
-    
     setJournalPath(journalTreeContext.findPath(page.journalId));
-  }, [page.journalId]);
+  }, [page.journalId, journalTreeContext.findPath]);
+
+  useEffect(() => {
+    return () => {
+      if (saveFeedbackTimerRef.current) {
+        clearTimeout(saveFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -598,9 +626,26 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
     setLocalPageObject({ ...localPageObject, contentObject: contentObject });
   };
 
+  const showSaveFeedback = (type, text) => {
+    if (!isStandaloneWindow) {
+      return;
+    }
+    if (saveFeedbackTimerRef.current) {
+      clearTimeout(saveFeedbackTimerRef.current);
+    }
+    setSaveFeedback({ type, text });
+    saveFeedbackTimerRef.current = setTimeout(() => {
+      setSaveFeedback(null);
+      saveFeedbackTimerRef.current = null;
+    }, 2500);
+  };
+
   const edit = () => {
     const latestContent = contentObjectRef.current || localPageObject.contentObject;
     setLocalPageObject({ ...localPageObject, contentObject: latestContent, mode: "edit" });
+    if (typeof onModeChange === "function") {
+      onModeChange("edit");
+    }
   };
 
   const updateState = (event) => {
@@ -634,26 +679,51 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
       content: JSON.stringify(latestContentObject),
       plainText: Common.getPlainTextFromSlateStructure(latestContentObject),
     };
-    if (pageToSave.pageId == null) {
-      let savedEvent = await apiService.savePage(pageToSave);
+    try {
+      if (pageToSave.pageId == null) {
+        let savedEvent = await apiService.savePage(pageToSave);
 
-      eventSum = { ...pageToSave, ...savedEvent, mode: pageToSave.mode };
-      localPageObjectRef.current = eventSum;
-      setLocalPageObject(eventSum);
-    } else {
-      let updatedRes = await apiService.updateJournal(pageToSave);
-      eventSum = {
-        ...pageToSave,
-        isOfflinePending: Boolean(updatedRes?.isOfflinePending),
-      };
-      localPageObjectRef.current = eventSum;
-      setLocalPageObject(eventSum);
+        eventSum = { ...pageToSave, ...savedEvent, mode: pageToSave.mode };
+        localPageObjectRef.current = eventSum;
+        setLocalPageObject(eventSum);
+      } else {
+        let updatedRes = await apiService.updateJournal(pageToSave);
+        eventSum = {
+          ...pageToSave,
+          isOfflinePending: Boolean(updatedRes?.isOfflinePending),
+        };
+        localPageObjectRef.current = eventSum;
+        setLocalPageObject(eventSum);
+      }
+      if (pageToSave.mode === "readonly") {
+        setReadonlyVersion((v) => v + 1);
+      }
+      if (typeof updatePageInList === "function") {
+        updatePageInList(eventSum);
+      }
+      broadcastNoteUpdate({
+        type: "PAGE_UPDATED",
+        page: {
+          pageId: eventSum.pageId,
+          journalId: eventSum.journalId,
+          subject: eventSum.subject,
+          content: eventSum.content,
+          contentType: eventSum.contentType,
+          plainText: eventSum.plainText,
+          pinned: eventSum.pinned,
+          date: eventSum.date,
+          isOfflinePending: eventSum.isOfflinePending,
+        },
+      });
+      showSaveFeedback(
+        "success",
+        eventSum.isOfflinePending ? "Saved offline" : "Saved"
+      );
+      return eventSum;
+    } catch (err) {
+      showSaveFeedback("error", "Save failed");
+      throw err;
     }
-    if (pageToSave.mode === "readonly") {
-      setReadonlyVersion((v) => v + 1);
-    }
-    updatePageInList(eventSum);
-    return eventSum;
   };
 
   const ensurePageSavedForGetTask = async () => {
@@ -686,18 +756,31 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
   const close = () => {
     const latestContentObject = contentObjectRef.current || localPageObject.contentObject;
     setLocalPageObject({ ...localPageObject, contentObject: latestContentObject, mode: "readonly" });
+    if (typeof onModeChange === "function") {
+      onModeChange("readonly");
+    }
   };
 
   const deletePage = async () => {
     await apiService.deleteMeeting(localPageObject.pageId);
     const deletedObj = { ...localPageObject, Deleted: true };
     setLocalPageObject(deletedObj);
-    updatePageInList(deletedObj);
+    if (typeof updatePageInList === "function") {
+      updatePageInList(deletedObj);
+    }
+    if (localPageObject?.pageId != null) {
+      broadcastNoteUpdate({
+        type: "PAGE_DELETED",
+        pageId: localPageObject.pageId,
+      });
+    }
   };
 
   const removePageFromList = (page) => {
     page.Deleted = true;
-    updatePageInList(page);
+    if (typeof updatePageInList === "function") {
+      updatePageInList(page);
+    }
     setLocalPageObject(page);
   };
 
@@ -725,8 +808,40 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
       const fullUrl = Common.getPagePublicUrl(result);
       await Common.copyTextToClipboard(fullUrl);
       statusService.success("Page public link copied to clipboard!");
+      showSaveFeedback("success", "Link copied");
     }
   };
+
+  const handleOpenInNewWindow = () => {
+    const pageId = localPageObject?.pageId || page?.pageId;
+    if (!pageId) {
+      statusService.warn("Save the page first to open in a new window");
+      return;
+    }
+    const targetMode = localPageObject?.mode === "edit" ? "edit" : "readonly";
+    openNoteInNewWindow(pageId, targetMode);
+  };
+
+  const saveRef = useRef(null);
+  saveRef.current = save;
+
+  useEffect(() => {
+    if (!isStandaloneWindow || localPageObject?.mode === "readonly") {
+      return undefined;
+    }
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || "").toLowerCase() === "s") {
+        e.preventDefault();
+        if (uploadCount === 0 && saveRef.current) {
+          saveRef.current();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isStandaloneWindow, localPageObject?.mode, uploadCount]);
+
+  const hasSavedPageId = (localPageObject?.pageId || page?.pageId) != null;
 
   const getEditModeButtons = () => {
     return (
@@ -745,24 +860,24 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
           },
         }}
       >
-          <Button
-            variant="contained"
-            color="primary"
-            size="small"
-            startIcon={<SaveIcon />}
-            onClick={() => save()}
-            disabled={uploadCount > 0}
-          >
+        <Button
+          variant="contained"
+          color="primary"
+          size="small"
+          startIcon={<SaveIcon />}
+          onClick={() => save()}
+          disabled={uploadCount > 0}
+        >
           {uploadCount > 0 ? "Uploading..." : "Save"}
         </Button>
         <Button
           variant="outlined"
           color="inherit"
           size="small"
-          startIcon={<CloseIcon />}
+          startIcon={isStandaloneWindow ? <VisibilityOutlinedIcon /> : <CloseIcon />}
           onClick={close}
         >
-          Close
+          {isStandaloneWindow ? "View only" : "Close"}
         </Button>
         <Button
           variant="outlined"
@@ -791,7 +906,26 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
         >
           Public Link
         </Button>
-        <PageAnchor page={page} removePageFromList={removePageFromList} size="small" />
+        {!isStandaloneWindow && (
+          <>
+            <PageAnchor page={page} removePageFromList={removePageFromList} size="small" />
+            <Button
+              variant="outlined"
+              color="primary"
+              size="small"
+              startIcon={<OpenInNewIcon />}
+              onClick={handleOpenInNewWindow}
+              disabled={!hasSavedPageId}
+              title={
+                hasSavedPageId
+                  ? "Open note in a lightweight new window"
+                  : "Save the page first to open in a new window"
+              }
+            >
+              Open in new window
+            </Button>
+          </>
+        )}
         {journalTreeContext?.debug && (
           <>
             <Button
@@ -868,7 +1002,26 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
         >
           Public Link
         </Button>
-        <PageAnchor page={page} removePageFromList={removePageFromList} size="small" />
+        {!isStandaloneWindow && (
+          <>
+            <PageAnchor page={page} removePageFromList={removePageFromList} size="small" />
+            <Button
+              variant="outlined"
+              color="primary"
+              size="small"
+              startIcon={<OpenInNewIcon />}
+              onClick={handleOpenInNewWindow}
+              disabled={!hasSavedPageId}
+              title={
+                hasSavedPageId
+                  ? "Open note in a lightweight new window"
+                  : "Save the page first to open in a new window"
+              }
+            >
+              Open in new window
+            </Button>
+          </>
+        )}
       </Box>
     );
   };
@@ -928,7 +1081,7 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
           key={localPageObject.pageId || localPageObject.frontendId}
           className={`journal-note-card report-plate-editor ${
             isHighlighted ? "journal-note-card--highlighted" : ""
-          }`}
+          } ${isStandaloneWindow ? "journal-note-card--standalone" : ""}`}
         >
           <Box
             sx={{
@@ -1000,7 +1153,68 @@ function Page({ page, updatePageInList, isHighlighted, highlightQuery, onClearHi
                 />
               )}
             </Box>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
+              {isStandaloneWindow && saveFeedback && (
+                <Chip
+                  icon={
+                    saveFeedback.type === "success" ? (
+                      <CheckCircleOutlineIcon style={{ fontSize: "0.85rem" }} />
+                    ) : undefined
+                  }
+                  label={saveFeedback.text}
+                  size="small"
+                  color={saveFeedback.type === "error" ? "error" : "success"}
+                  variant="outlined"
+                  sx={{ height: 22, fontSize: "0.72rem", fontWeight: 600 }}
+                />
+              )}
+              {isStandaloneWindow && (
+                readonly() ? (
+                  <>
+                    <Chip
+                      icon={<VisibilityOutlinedIcon style={{ fontSize: "0.82rem" }} />}
+                      label="View only"
+                      size="small"
+                      variant="outlined"
+                      sx={{ height: 22, fontSize: "0.72rem", color: "#555", borderColor: "#d0d7de" }}
+                    />
+                    <Button
+                      variant="outlined"
+                      color="primary"
+                      size="small"
+                      startIcon={<EditIcon style={{ fontSize: "0.85rem" }} />}
+                      onClick={edit}
+                      sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
+                    >
+                      Edit
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="contained"
+                      color="primary"
+                      size="small"
+                      startIcon={<SaveIcon style={{ fontSize: "0.85rem" }} />}
+                      onClick={() => save()}
+                      disabled={uploadCount > 0}
+                      sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
+                    >
+                      {uploadCount > 0 ? "Uploading..." : "Save"}
+                    </Button>
+                    <Button
+                      variant="outlined"
+                      color="inherit"
+                      size="small"
+                      startIcon={<VisibilityOutlinedIcon style={{ fontSize: "0.85rem" }} />}
+                      onClick={close}
+                      sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
+                    >
+                      View only
+                    </Button>
+                  </>
+                )
+              )}
               {page.date && (
                 <Tooltip title={dtDescription}>
                   <Typography variant="caption" sx={{ color: "#888", fontSize: "0.75rem", lineHeight: 1 }}>

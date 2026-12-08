@@ -27,6 +27,26 @@
   box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.2), 0 4px 12px rgba(25, 118, 210, 0.12);
 }
 
+.journal-standalone-window {
+  min-height: 100vh;
+  background-color: #ffffff;
+  padding: 8px 16px 24px;
+  box-sizing: border-box;
+}
+
+.journal-note-card--standalone {
+  margin: 0 auto;
+  max-width: 960px;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 6px 4px 16px;
+}
+
+.journal-note-card--standalone:hover {
+  box-shadow: none;
+}
+
 .journal-note-card img,
 .report-plate-editor img {
   max-width: 100%;
