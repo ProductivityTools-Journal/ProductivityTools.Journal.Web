@@ -291,6 +291,13 @@ describe("Open in new window button and lightweight NoteWindow", () => {
     expect(container.querySelector('[data-testid="heading-toolbar"]')).not.toBeNull();
     expect(mockSetSearchParams).toHaveBeenCalled();
 
+    // Only bottom Save and View only buttons exist in popup edit mode (no duplicate top Save/View only)
+    const editModeButtonTexts = Array.from(container.querySelectorAll("button")).map((b) =>
+      b.textContent.trim()
+    );
+    expect(editModeButtonTexts.filter((t) => t === "Save")).toHaveLength(1);
+    expect(editModeButtonTexts.filter((t) => t === "View only")).toHaveLength(1);
+
     // Switch back to View only mode
     const viewOnlyBtn = Array.from(container.querySelectorAll("button")).find(
       (b) => b.textContent.trim() === "View only"
@@ -304,6 +311,46 @@ describe("Open in new window button and lightweight NoteWindow", () => {
       container.querySelector('[data-testid="plate-editor"]').getAttribute("data-readonly")
     ).toBe("true");
     expect(container.querySelector('[data-testid="heading-toolbar"]')).toBeNull();
+  });
+
+  test("Main Page edit mode labels button 'View only' and switches to readonly when opening popup", () => {
+    const ctxValue = {
+      journalTree: null,
+      findPath: () => "Work",
+      resolveGetTaskInbox: () => null,
+      findKorzen: () => null,
+      debug: false,
+    };
+
+    act(() => {
+      root.render(
+        <JournalTreeContext.Provider value={ctxValue}>
+          <Page page={{ ...samplePage, mode: "edit" }} updatePageInList={jest.fn()} />
+        </JournalTreeContext.Provider>
+      );
+    });
+
+    const buttonsBefore = Array.from(container.querySelectorAll("button")).map((b) =>
+      b.textContent.trim()
+    );
+    expect(buttonsBefore).toContain("View only");
+    expect(buttonsBefore).not.toContain("Close");
+    expect(
+      container.querySelector('[data-testid="plate-editor"]').getAttribute("data-readonly")
+    ).toBe("false");
+
+    const openBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent.trim() === "Open in new window"
+    );
+    act(() => {
+      openBtn.click();
+    });
+
+    expect(window.open).toHaveBeenCalledTimes(1);
+    expect(window.open.mock.calls[0][0]).toMatch(/\/note\/42\?mode=edit$/);
+    expect(
+      container.querySelector('[data-testid="plate-editor"]').getAttribute("data-readonly")
+    ).toBe("true");
   });
 
   test("Page refreshes Plate with a new Plate store id on external sync even for same-length edits and after Edit->Close", () => {

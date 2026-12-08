@@ -10,7 +10,6 @@ import AccordionDetails from "@mui/material/AccordionDetails";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import EditIcon from "@mui/icons-material/Edit";
 import SaveIcon from "@mui/icons-material/Save";
-import CloseIcon from "@mui/icons-material/Close";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ShareIcon from "@mui/icons-material/Share";
 import PushPinIcon from "@mui/icons-material/PushPin";
@@ -789,7 +788,10 @@ function Page({
 
   const close = () => {
     const latestContentObject = contentObjectRef.current || localPageObject.contentObject;
-    setLocalPageObject({ ...localPageObject, contentObject: latestContentObject, mode: "readonly" });
+    const nextPage = { ...localPageObject, contentObject: latestContentObject, mode: "readonly" };
+    localPageObjectRef.current = nextPage;
+    setLocalPageObject(nextPage);
+    setReadonlyVersion((v) => v + 1);
     if (typeof onModeChange === "function") {
       onModeChange("readonly");
     }
@@ -854,6 +856,9 @@ function Page({
     }
     const targetMode = localPageObject?.mode === "edit" ? "edit" : "readonly";
     openNoteInNewWindow(pageId, targetMode);
+    if (localPageObject?.mode !== "readonly") {
+      close();
+    }
   };
 
   const saveRef = useRef(null);
@@ -908,10 +913,10 @@ function Page({
           variant="outlined"
           color="inherit"
           size="small"
-          startIcon={isStandaloneWindow ? <VisibilityOutlinedIcon /> : <CloseIcon />}
+          startIcon={<VisibilityOutlinedIcon />}
           onClick={close}
         >
-          {isStandaloneWindow ? "View only" : "Close"}
+          View only
         </Button>
         <Button
           variant="outlined"
@@ -1202,52 +1207,26 @@ function Page({
                   sx={{ height: 22, fontSize: "0.72rem", fontWeight: 600 }}
                 />
               )}
-              {isStandaloneWindow && (
-                readonly() ? (
-                  <>
-                    <Chip
-                      icon={<VisibilityOutlinedIcon style={{ fontSize: "0.82rem" }} />}
-                      label="View only"
-                      size="small"
-                      variant="outlined"
-                      sx={{ height: 22, fontSize: "0.72rem", color: "#555", borderColor: "#d0d7de" }}
-                    />
-                    <Button
-                      variant="outlined"
-                      color="primary"
-                      size="small"
-                      startIcon={<EditIcon style={{ fontSize: "0.85rem" }} />}
-                      onClick={edit}
-                      sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
-                    >
-                      Edit
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <Button
-                      variant="contained"
-                      color="primary"
-                      size="small"
-                      startIcon={<SaveIcon style={{ fontSize: "0.85rem" }} />}
-                      onClick={() => save()}
-                      disabled={uploadCount > 0}
-                      sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
-                    >
-                      {uploadCount > 0 ? "Uploading..." : "Save"}
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      color="inherit"
-                      size="small"
-                      startIcon={<VisibilityOutlinedIcon style={{ fontSize: "0.85rem" }} />}
-                      onClick={close}
-                      sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
-                    >
-                      View only
-                    </Button>
-                  </>
-                )
+              {isStandaloneWindow && readonly() && (
+                <>
+                  <Chip
+                    icon={<VisibilityOutlinedIcon style={{ fontSize: "0.82rem" }} />}
+                    label="View only"
+                    size="small"
+                    variant="outlined"
+                    sx={{ height: 22, fontSize: "0.72rem", color: "#555", borderColor: "#d0d7de" }}
+                  />
+                  <Button
+                    variant="outlined"
+                    color="primary"
+                    size="small"
+                    startIcon={<EditIcon style={{ fontSize: "0.85rem" }} />}
+                    onClick={edit}
+                    sx={{ height: 24, minWidth: "unset", px: 1, fontSize: "0.75rem" }}
+                  >
+                    Edit
+                  </Button>
+                </>
               )}
               {page.date && (
                 <Tooltip title={dtDescription}>
