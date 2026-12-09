@@ -1,3 +1,4 @@
+import React, { useState, useCallback } from "react";
 import "./App.css";
 
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -17,6 +18,18 @@ import { ThemeProvider, createTheme } from "@mui/material/styles";
 import { isLightweightNoteRoute } from "./utils/noteWindowUtils";
 
 export { isLightweightNoteRoute };
+export const DEBUG_STORAGE_KEY = "journalDebugMode";
+
+function readInitialDebug() {
+  try {
+    return (
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem(DEBUG_STORAGE_KEY) === "true"
+    );
+  } catch {
+    return false;
+  }
+}
 
 const theme = createTheme({
   typography: {
@@ -35,18 +48,34 @@ const theme = createTheme({
   },
 });
 
-function AppLayout() {
+export function AppLayout() {
   const location = useLocation();
   const hideChrome = isLightweightNoteRoute(location.pathname);
+  const [debug, setDebugState] = useState(readInitialDebug);
+
+  const setDebug = useCallback((nextValue) => {
+    setDebugState((prev) => {
+      const resolved =
+        typeof nextValue === "function" ? nextValue(prev) : Boolean(nextValue);
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(DEBUG_STORAGE_KEY, String(resolved));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return resolved;
+    });
+  }, []);
 
   return (
     <div className="App">
-      {!hideChrome && <SessionBar />}
+      {!hideChrome && debug && <SessionBar />}
       <Routes>
         <Route path="/Login" element={<Login />} />
         <Route path="/" element={<Home />} />
         <Route path="/Home" element={<Home />} />
-        <Route path="/List" element={<Main />} />
+        <Route path="/List" element={<Main debug={debug} setDebug={setDebug} />} />
         <Route path="/note/:pageId" element={<NoteWindow />} />
         <Route path="/Image" element={<Image />} />
         <Route path="/raport/:guid" element={<Report />} />

@@ -396,15 +396,17 @@ function MainContent({ debug, setDebug }) {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-          <Button
-            variant="outlined"
-            color="secondary"
-            size="small"
-            onClick={migratePlainText}
-            disabled={isMigrating}
-          >
-            {isMigrating ? "Migrating..." : "Migrate PlainText"}
-          </Button>
+          {debug && (
+            <Button
+              variant="outlined"
+              color="secondary"
+              size="small"
+              onClick={migratePlainText}
+              disabled={isMigrating}
+            >
+              {isMigrating ? "Migrating..." : "Migrate PlainText"}
+            </Button>
+          )}
           {editedMeeting && (
             <Typography variant="body2" sx={{ color: "#666" }}>
               Edited: {editedMeeting}
@@ -469,8 +471,10 @@ function MainContent({ debug, setDebug }) {
   );
 }
 
-export default function Main() {
-  const [debug, setDebug] = useState(false);
+export default function Main({ debug: debugProp, setDebug: setDebugProp } = {}) {
+  const [internalDebug, setInternalDebug] = useState(false);
+  const debug = debugProp !== undefined ? debugProp : internalDebug;
+  const setDebug = setDebugProp !== undefined ? setDebugProp : setInternalDebug;
 
   return (
     <JournalTreeContextProvider debug={debug} setDebug={setDebug}>

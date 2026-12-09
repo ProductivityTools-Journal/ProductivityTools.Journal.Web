@@ -126,7 +126,7 @@ const flushMicrotasks = async () => {
   });
 };
 
-describe("Page immediate save for new notes and 5s debounced autosave", () => {
+describe("Page immediate save for new notes and 2s debounced autosave", () => {
   let container;
   let root;
 
@@ -226,8 +226,8 @@ describe("Page immediate save for new notes and 5s debounced autosave", () => {
     expect(statusEl.textContent).toMatch(/^\(last saved \d{2}:\d{2}:\d{2}\)$/);
   });
 
-  test("autosaves after 5s debounce on content change, ignores cursor-only changes, and resets timer on continued typing", async () => {
-    expect(AUTOSAVE_DEBOUNCE_MS).toBe(5000);
+  test("autosaves after 2s debounce on content change, ignores cursor-only changes, and resets timer on continued typing", async () => {
+    expect(AUTOSAVE_DEBOUNCE_MS).toBe(2000);
     mockUpdateJournal.mockResolvedValue({ isOfflinePending: false });
 
     const initialAst = [
@@ -260,7 +260,7 @@ describe("Page immediate save for new notes and 5s debounced autosave", () => {
       latestPlateOnChange(JSON.parse(JSON.stringify(initialAst)));
     });
     act(() => {
-      jest.advanceTimersByTime(6000);
+      jest.advanceTimersByTime(3000);
     });
     expect(mockUpdateJournal).not.toHaveBeenCalled();
 
@@ -276,9 +276,9 @@ describe("Page immediate save for new notes and 5s debounced autosave", () => {
       "(unsaved...)"
     );
 
-    // 3s later, user types again -> debounce resets
+    // 1.2s later, user types again -> debounce resets
     act(() => {
-      jest.advanceTimersByTime(3000);
+      jest.advanceTimersByTime(1200);
     });
     expect(mockUpdateJournal).not.toHaveBeenCalled();
 
@@ -290,13 +290,13 @@ describe("Page immediate save for new notes and 5s debounced autosave", () => {
       latestPlateOnChange(edit2);
     });
 
-    // 4.9s after edit2 -> still waiting
+    // 1.9s after edit2 -> still waiting
     act(() => {
-      jest.advanceTimersByTime(4900);
+      jest.advanceTimersByTime(1900);
     });
     expect(mockUpdateJournal).not.toHaveBeenCalled();
 
-    // Reach 5s after edit2 -> autosave fires once with edit2
+    // Reach 2s after edit2 -> autosave fires once with edit2
     await act(async () => {
       jest.advanceTimersByTime(150);
       await Promise.resolve();
@@ -311,7 +311,7 @@ describe("Page immediate save for new notes and 5s debounced autosave", () => {
     );
   });
 
-  test("flushes pending dirty changes immediately when switching to View only before 5s debounce expires", async () => {
+  test("flushes pending dirty changes immediately when switching to View only before 2s debounce expires", async () => {
     mockUpdateJournal.mockResolvedValue({ isOfflinePending: false });
 
     const initialAst = [

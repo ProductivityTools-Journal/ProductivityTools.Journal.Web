@@ -99,7 +99,7 @@ import {
 
 export { NOTE_UPDATES_CHANNEL, buildNoteWindowUrl, openNoteInNewWindow };
 
-export const AUTOSAVE_DEBOUNCE_MS = 5000;
+export const AUTOSAVE_DEBOUNCE_MS = 2000;
 export const AUTOSAVE_MAX_WAIT_MS = 20000;
 
 function computeNoteSignature(contentObject, pinned) {
