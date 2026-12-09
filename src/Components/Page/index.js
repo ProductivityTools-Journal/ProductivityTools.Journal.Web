@@ -608,6 +608,11 @@ function Page({
       localPageObjectRef.current?.mode === "edit" &&
       page.frontendId === localPageObjectRef.current?.frontendId
     ) {
+      if (page.publicHash && page.publicHash !== localPageObjectRef.current?.publicHash) {
+        const withHash = { ...localPageObjectRef.current, publicHash: page.publicHash };
+        localPageObjectRef.current = withHash;
+        setLocalPageObject(withHash);
+      }
       return;
     }
 
@@ -650,6 +655,7 @@ function Page({
     page.contentType,
     page.pinned,
     page.subject,
+    page.publicHash,
     page.syncVersion,
   ]);
 
@@ -857,15 +863,17 @@ function Page({
 
         lastSavedSignatureRef.current = savingSignature;
 
-        // Preserve any keystrokes or mode changes made while the request was in flight
+        // Preserve any keystrokes, mode changes, or newly generated publicHash made while the request was in flight
         const liveContent = contentObjectRef.current || eventSum.contentObject;
         const livePinned = Boolean(localPageObjectRef.current?.pinned ?? eventSum.pinned);
         const liveMode = localPageObjectRef.current?.mode ?? eventSum.mode;
+        const livePublicHash = localPageObjectRef.current?.publicHash || eventSum.publicHash;
         const nextLocalState = {
           ...eventSum,
           contentObject: liveContent,
           pinned: livePinned,
           mode: liveMode,
+          ...(livePublicHash ? { publicHash: livePublicHash } : {}),
         };
         localPageObjectRef.current = nextLocalState;
         if (!isUnmountedRef.current) {
@@ -877,7 +885,9 @@ function Page({
         }
 
         if (typeof updatePageInList === "function") {
-          updatePageInList(eventSum);
+          updatePageInList(
+            livePublicHash ? { ...eventSum, publicHash: livePublicHash } : eventSum
+          );
         }
 
         broadcastNoteUpdate({
@@ -892,6 +902,7 @@ function Page({
             pinned: eventSum.pinned,
             date: eventSum.date,
             isOfflinePending: eventSum.isOfflinePending,
+            ...(livePublicHash ? { publicHash: livePublicHash } : {}),
           },
         });
 
@@ -1038,13 +1049,31 @@ function Page({
   };
 
   const copyPublicLink = async () => {
-    const pageId = localPageObject?.pageId || page?.pageId;
+    const pageId = localPageObjectRef.current?.pageId || localPageObject?.pageId || page?.pageId;
     if (!pageId) {
       statusService.warn("Page is not saved yet");
       return;
     }
     const result = await apiService.getPagePublicHash(pageId);
     if (result) {
+      const updatedLocal = {
+        ...(localPageObjectRef.current || localPageObject),
+        publicHash: result,
+      };
+      localPageObjectRef.current = updatedLocal;
+      if (!isUnmountedRef.current) {
+        setLocalPageObject(updatedLocal);
+      }
+      if (typeof updatePageInList === "function") {
+        updatePageInList(updatedLocal);
+      }
+      broadcastNoteUpdate({
+        type: "PAGE_UPDATED",
+        page: {
+          pageId,
+          publicHash: result,
+        },
+      });
       const fullUrl = Common.getPagePublicUrl(result);
       await Common.copyTextToClipboard(fullUrl);
       statusService.success("Page public link copied to clipboard!");
