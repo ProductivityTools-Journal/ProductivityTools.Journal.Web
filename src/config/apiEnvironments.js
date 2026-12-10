@@ -58,3 +58,8 @@ export function storeApiEnvironment(id) {
 export function getCurrentApiEnvironment() {
   return resolveApiEnvironment(DEFAULT_API_ENVIRONMENT_ID);
 }
+
+export function getMcpServerUrl(env = getCurrentApiEnvironment()) {
+  const base = (env?.apiUrl || API_ENVIRONMENTS[0].apiUrl).replace(/\/api\/?$/i, "");
+  return `${base}/mcp`;
+}

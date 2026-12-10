@@ -137,6 +137,7 @@ describe("Debug mode visibility for top SessionBar and Migrate PlainText button"
 
     expect(container.querySelector('[data-testid="session-bar"]')).toBeNull();
     expect(container.textContent).not.toContain("Migrate PlainText");
+    expect(container.querySelector('[data-testid="mcp-server-url"]')).toBeNull();
 
     const debugCheckbox = container.querySelector('input[type="checkbox"]');
     expect(debugCheckbox).not.toBeNull();
@@ -149,6 +150,9 @@ describe("Debug mode visibility for top SessionBar and Migrate PlainText button"
     expect(debugCheckbox.checked).toBe(true);
     expect(container.querySelector('[data-testid="session-bar"]')).not.toBeNull();
     expect(container.textContent).toContain("Migrate PlainText");
+    expect(container.querySelector('[data-testid="mcp-server-url"]').textContent).toContain(
+      "https://journal-api.productivitytools.top/mcp"
+    );
     expect(localStorage.getItem(DEBUG_STORAGE_KEY)).toBe("true");
 
     act(() => {
@@ -158,10 +162,11 @@ describe("Debug mode visibility for top SessionBar and Migrate PlainText button"
     expect(debugCheckbox.checked).toBe(false);
     expect(container.querySelector('[data-testid="session-bar"]')).toBeNull();
     expect(container.textContent).not.toContain("Migrate PlainText");
+    expect(container.querySelector('[data-testid="mcp-server-url"]')).toBeNull();
     expect(localStorage.getItem(DEBUG_STORAGE_KEY)).toBe("false");
   });
 
-  test("restores visible SessionBar and Migrate PlainText on reload when debug mode was persisted", () => {
+  test("restores visible SessionBar, Migrate PlainText, and MCP URL on reload when debug mode was persisted", () => {
     localStorage.setItem(DEBUG_STORAGE_KEY, "true");
 
     act(() => {
@@ -172,5 +177,8 @@ describe("Debug mode visibility for top SessionBar and Migrate PlainText button"
     expect(debugCheckbox.checked).toBe(true);
     expect(container.querySelector('[data-testid="session-bar"]')).not.toBeNull();
     expect(container.textContent).toContain("Migrate PlainText");
+    expect(container.querySelector('[data-testid="mcp-server-url"]').textContent).toContain(
+      "https://journal-api.productivitytools.top/mcp"
+    );
   });
 });

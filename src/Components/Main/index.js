@@ -11,13 +11,17 @@ import CircularProgress from "@mui/material/CircularProgress";
 import IconButton from "@mui/material/IconButton";
 import Checkbox from "@mui/material/Checkbox";
 import FormControlLabel from "@mui/material/FormControlLabel";
+import Tooltip from "@mui/material/Tooltip";
 import MenuIcon from "@mui/icons-material/Menu";
 import MenuOpenIcon from "@mui/icons-material/MenuOpen";
+import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import CheckIcon from "@mui/icons-material/Check";
 import Typography from "@mui/material/Typography";
 import { useAuthState } from "react-firebase-hooks/auth";
 import * as apiService from "services/apiService";
 import * as Common from "../Common.js";
 import statusService from "services/statusService";
+import { getMcpServerUrl } from "config/apiEnvironments";
 import { auth } from "../../Session/firebase";
 import { useAuth } from "../../Session/AuthContext";
 import { JournalTreeContextProvider, JournalTreeContext } from "../JournalContext";
@@ -61,10 +65,23 @@ function MainContent({ debug, setDebug }) {
   });
   const [highlightQuery, setHighlightQuery] = useState(() => searchParams.get("q") || "");
   const [isMigrating, setIsMigrating] = useState(false);
+  const [mcpCopied, setMcpCopied] = useState(false);
   const [showTree, setShowTree] = useState(() => {
     return typeof window !== "undefined" ? window.innerWidth > 768 : true;
   });
   const handledUrlKeyRef = useRef(null);
+  const mcpServerUrl = getMcpServerUrl();
+
+  const handleCopyMcpUrl = async () => {
+    try {
+      await Common.copyTextToClipboard(mcpServerUrl);
+      setMcpCopied(true);
+      statusService.success("MCP server URL copied to clipboard!");
+      setTimeout(() => setMcpCopied(false), 1800);
+    } catch (err) {
+      console.error("Failed to copy MCP URL:", err);
+    }
+  };
 
   const journalTreeContext = useContext(JournalTreeContext);
   const inboxNodes = Common.getInboxNodes(journalTreeContext?.journalTree);
@@ -411,6 +428,40 @@ function MainContent({ debug, setDebug }) {
             <Typography variant="body2" sx={{ color: "#666" }}>
               Edited: {editedMeeting}
             </Typography>
+          )}
+          {debug && (
+            <Tooltip title="Kliknij, aby skopiować adres serwera MCP">
+              <Box
+                component="button"
+                type="button"
+                data-testid="mcp-server-url"
+                onClick={handleCopyMcpUrl}
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  px: "8px",
+                  py: "3px",
+                  fontSize: "0.78rem",
+                  fontFamily: "monospace",
+                  color: "#1e40af",
+                  backgroundColor: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "6px",
+                  cursor: "pointer",
+                  "&:hover": {
+                    backgroundColor: "#dbeafe",
+                  },
+                }}
+              >
+                <span>MCP: {mcpServerUrl}</span>
+                {mcpCopied ? (
+                  <CheckIcon sx={{ fontSize: 14, color: "#2e7d32" }} />
+                ) : (
+                  <ContentCopyIcon sx={{ fontSize: 13, color: "#1d4ed8" }} />
+                )}
+              </Box>
+            </Tooltip>
           )}
           <FormControlLabel
             control={
