@@ -61,6 +61,11 @@ jest.mock("../Components/NoteWindow", () => ({
   default: () => <div>NoteWindow</div>,
 }));
 
+jest.mock("../Components/OAuthConsent", () => ({
+  __esModule: true,
+  default: () => <div>OAuthConsent</div>,
+}));
+
 jest.mock("../Session/Login", () => ({
   __esModule: true,
   default: () => <div>Login</div>,

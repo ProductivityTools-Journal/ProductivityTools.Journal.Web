@@ -8,6 +8,7 @@ import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import Home from "Components/Home";
 import Main from "Components/Main";
 import NoteWindow from "Components/NoteWindow";
+import OAuthConsent from "Components/OAuthConsent";
 import Login from "Session/Login";
 import Image from "Components/Image";
 import Report from "Components/Report";
@@ -50,7 +51,9 @@ const theme = createTheme({
 
 export function AppLayout() {
   const location = useLocation();
-  const hideChrome = isLightweightNoteRoute(location.pathname);
+  const hideChrome =
+    isLightweightNoteRoute(location.pathname) ||
+    location.pathname.toLowerCase().startsWith("/oauth/");
   const [debug, setDebugState] = useState(readInitialDebug);
 
   const setDebug = useCallback((nextValue) => {
@@ -77,6 +80,7 @@ export function AppLayout() {
         <Route path="/Home" element={<Home />} />
         <Route path="/List" element={<Main debug={debug} setDebug={setDebug} />} />
         <Route path="/note/:pageId" element={<NoteWindow />} />
+        <Route path="/oauth/consent" element={<OAuthConsent />} />
         <Route path="/Image" element={<Image />} />
         <Route path="/raport/:guid" element={<Report />} />
         <Route path="/report/:guid" element={<Report />} />

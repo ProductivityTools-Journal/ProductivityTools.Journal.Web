@@ -1276,6 +1276,18 @@ async function createGetTaskFromNote(payload) {
   );
 }
 
+async function approveMcpOAuth(payload) {
+  const oauthOrigin = config.PATH_BASE.replace(/\/api\/?$/i, "");
+  const token = await getValidToken();
+  const response = await axios.post(`${oauthOrigin}/oauth/approve`, payload, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+  });
+  return response.data;
+}
+
 export {
   getTree,
   getUserEmail,
@@ -1311,4 +1323,5 @@ export {
   syncAllForOffline,
   getValidToken,
   normalizeApiError,
+  approveMcpOAuth,
 };
