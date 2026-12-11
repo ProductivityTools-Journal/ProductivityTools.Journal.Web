@@ -51,6 +51,8 @@ export default function PageList({
   onClearHighlight,
 }) {
   const [pages, setPages] = useState([]);
+  const [pagesLoading, setPagesLoading] = useState(false);
+  const [pagesError, setPagesError] = useState(null);
   const [visibleLimit, setVisibleLimit] = useState(50);
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -293,80 +295,97 @@ export default function PageList({
       }
       if (!selectedTreeNode || selectedTreeNode.id == null) {
         setPages([]);
+        setPagesLoading(false);
+        setPagesError(null);
         return;
       }
 
-      let data = [];
+      setPagesLoading(true);
+      setPagesError(null);
+
       try {
-        data = (await apiService.fetchPageList(selectedTreeNode.id)) || [];
-      } catch (err) {
-        if (!deepLinkFallbackPage) {
-          throw err;
+        let data = [];
+        try {
+          data = (await apiService.fetchPageList(selectedTreeNode.id)) || [];
+        } catch (err) {
+          if (!deepLinkFallbackPage) {
+            throw err;
+          }
+          console.warn("fetchPageList failed for deep-link folder, using fallback note:", err);
         }
-        console.warn("fetchPageList failed for deep-link folder, using fallback note:", err);
-      }
-      if (isCancelled) return;
+        if (isCancelled) return;
 
-      let formattedData = (data || []).map((element) => ({
-        ...element,
-        frontendId: element.frontendId || uuid(),
-      }));
+        let formattedData = (data || []).map((element) => ({
+          ...element,
+          frontendId: element.frontendId || uuid(),
+        }));
 
-      // Deep-link fallback: if highlightedPageId is missing from the 50-note list
-      // (older note, moved folder, or archived), inject deepLinkFallbackPage or fetch via POST Page/Meeting
-      if (highlightedPageId != null) {
-        const hasTarget = formattedData.some(
-          (p) => p.pageId != null && Number(p.pageId) === Number(highlightedPageId)
-        );
-        if (!hasTarget) {
-          if (
-            deepLinkFallbackPage &&
-            Number(deepLinkFallbackPage.pageId) === Number(highlightedPageId)
-          ) {
-            formattedData = [
-              {
-                ...deepLinkFallbackPage,
-                frontendId: deepLinkFallbackPage.frontendId || uuid(),
-              },
-              ...formattedData,
-            ];
-          } else if (fallbackFetchedIdRef.current !== Number(highlightedPageId)) {
-            fallbackFetchedIdRef.current = Number(highlightedPageId);
-            try {
-              const fetched = await apiService.fetchMeeting(Number(highlightedPageId));
-              if (isCancelled) return;
-              if (fetched && fetched.pageId != null) {
-                formattedData = [
-                  { ...fetched, frontendId: fetched.frontendId || uuid() },
-                  ...formattedData,
-                ];
-                if (
-                  typeof onResolvedDeepLinkPage === "function" &&
-                  fetched.journalId != null &&
-                  Number(fetched.journalId) !== Number(selectedTreeNode.id)
-                ) {
-                  onResolvedDeepLinkPage(fetched);
+        // Deep-link fallback: if highlightedPageId is missing from the 50-note list
+        // (older note, moved folder, or archived), inject deepLinkFallbackPage or fetch via POST Page/Meeting
+        if (highlightedPageId != null) {
+          const hasTarget = formattedData.some(
+            (p) => p.pageId != null && Number(p.pageId) === Number(highlightedPageId)
+          );
+          if (!hasTarget) {
+            if (
+              deepLinkFallbackPage &&
+              Number(deepLinkFallbackPage.pageId) === Number(highlightedPageId)
+            ) {
+              formattedData = [
+                {
+                  ...deepLinkFallbackPage,
+                  frontendId: deepLinkFallbackPage.frontendId || uuid(),
+                },
+                ...formattedData,
+              ];
+            } else if (fallbackFetchedIdRef.current !== Number(highlightedPageId)) {
+              fallbackFetchedIdRef.current = Number(highlightedPageId);
+              try {
+                const fetched = await apiService.fetchMeeting(Number(highlightedPageId));
+                if (isCancelled) return;
+                if (fetched && fetched.pageId != null) {
+                  formattedData = [
+                    { ...fetched, frontendId: fetched.frontendId || uuid() },
+                    ...formattedData,
+                  ];
+                  if (
+                    typeof onResolvedDeepLinkPage === "function" &&
+                    fetched.journalId != null &&
+                    Number(fetched.journalId) !== Number(selectedTreeNode.id)
+                  ) {
+                    onResolvedDeepLinkPage(fetched);
+                  }
                 }
+              } catch (err) {
+                console.error("Failed to fetch fallback deep-linked page:", err);
               }
-            } catch (err) {
-              console.error("Failed to fetch fallback deep-linked page:", err);
             }
           }
         }
-      }
 
-      if (
-        newPageTrigger &&
-        newPageTrigger.treeNodeId === selectedTreeNode.id &&
-        handledTriggerRef.current !== newPageTrigger.timestamp
-      ) {
-        handledTriggerRef.current = newPageTrigger.timestamp;
-        const newPage = Common.getNewPage(selectedTreeNode);
-        newPage.mode = "edit";
-        newPage.autoCreate = true;
-        setPages([newPage, ...formattedData]);
-      } else {
-        setPages(formattedData);
+        if (
+          newPageTrigger &&
+          newPageTrigger.treeNodeId === selectedTreeNode.id &&
+          handledTriggerRef.current !== newPageTrigger.timestamp
+        ) {
+          handledTriggerRef.current = newPageTrigger.timestamp;
+          const newPage = Common.getNewPage(selectedTreeNode);
+          newPage.mode = "edit";
+          newPage.autoCreate = true;
+          setPages([newPage, ...formattedData]);
+        } else {
+          setPages(formattedData);
+        }
+      } catch (err) {
+        if (!isCancelled) {
+          console.error("Failed to fetch page list:", err);
+          setPages([]);
+          setPagesError("Nie udało się załadować notatek. Spróbuj ponownie.");
+        }
+      } finally {
+        if (!isCancelled) {
+          setPagesLoading(false);
+        }
       }
     };
 
@@ -492,7 +511,11 @@ export default function PageList({
               {selectedTreeNode?.name || "All Notes"}
             </Typography>
             <Chip
-              label={`${sortedPages.length} ${sortedPages.length === 1 ? "note" : "notes"}`}
+              label={
+                pagesLoading
+                  ? "Ładowanie..."
+                  : `${sortedPages.length} ${sortedPages.length === 1 ? "note" : "notes"}`
+              }
               size="small"
               variant="outlined"
               color="default"
@@ -904,6 +927,56 @@ export default function PageList({
             </>
           )}
         </div>
+      ) : pagesLoading ? (
+        <Box
+          data-testid="pages-loading-indicator"
+          role="status"
+          aria-live="polite"
+          sx={{
+            minHeight: "260px",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 1.5,
+            py: 6,
+            px: 3,
+            backgroundColor: "#ffffff",
+            borderRadius: "8px",
+            border: "1px solid #e0e0e0",
+            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.04)",
+          }}
+        >
+          <CircularProgress size={32} />
+          <Typography variant="body2" color="text.secondary">
+            Ładowanie notatek{selectedTreeNode?.name ? ` (${selectedTreeNode.name})` : ""}...
+          </Typography>
+        </Box>
+      ) : pagesError ? (
+        <Box
+          data-testid="pages-error-box"
+          sx={{
+            textAlign: "center",
+            py: 5,
+            px: 3,
+            backgroundColor: "#fff5f5",
+            borderRadius: "8px",
+            border: "1px solid #feb2b2",
+            color: "#c53030",
+          }}
+        >
+          <Typography variant="body2" sx={{ mb: 1.5 }}>
+            {pagesError}
+          </Typography>
+          <Button
+            variant="outlined"
+            color="error"
+            size="small"
+            onClick={() => setRefreshTick((t) => t + 1)}
+          >
+            Spróbuj ponownie
+          </Button>
+        </Box>
       ) : sortedPages.length === 0 ? (
         <Box
           sx={{
