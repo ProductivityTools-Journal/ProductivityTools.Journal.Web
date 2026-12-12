@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useRef, useMemo } from "react";
+import React, { useState, useEffect, useContext, useRef, useMemo, useCallback } from "react";
 import Button from "@mui/material/Button";
 import Box from "@mui/material/Box";
 import Chip from "@mui/material/Chip";
@@ -134,7 +134,7 @@ const stripPolishDiacritics = (str) =>
     .replace(/Ł/g, "L")
     .toLowerCase();
 
-const createTabletAutocompleteFixPlugin = createPluginFactory({
+export const createTabletAutocompleteFixPlugin = createPluginFactory({
   key: "tabletAutocompleteFix",
   withOverrides: (editor) => {
     const { insertText } = editor;
@@ -145,7 +145,12 @@ const createTabletAutocompleteFixPlugin = createPluginFactory({
     };
 
     editor.insertText = (text) => {
-      if (!isPasteOrDrop && typeof text === "string" && editor.selection) {
+      if (
+        !isPasteOrDrop &&
+        !editor._isFlushingPendingDiff &&
+        typeof text === "string" &&
+        editor.selection
+      ) {
         const trimmed = text.trim();
         const { anchor, focus } = editor.selection;
         const isCollapsed =
@@ -488,6 +493,145 @@ function PlateEditorBridge({ onEditorReady }) {
   return null;
 }
 
+const HEADING_TOOLBAR_STYLE = {
+  margin: "0 0 12px 0",
+  padding: "4px 8px",
+  minHeight: "unset",
+  borderRadius: "6px",
+  background: "#f8f9fa",
+  border: "1px solid #e0e0e0",
+  flexWrap: "wrap",
+  gap: "2px",
+};
+
+const MemoizedPlateEditor = React.memo(function MemoizedPlateEditor({
+  plateId,
+  initialValue,
+  onChange,
+  readOnly,
+  editableProps,
+  onEditorReady,
+}) {
+  const firstChildren = useMemo(
+    () => (
+      <>
+        <PlateEditorBridge onEditorReady={onEditorReady} />
+        {!readOnly ? (
+          <HeadingToolbar style={HEADING_TOOLBAR_STYLE}>
+            <ToolbarButtons onEditorReady={onEditorReady} />
+          </HeadingToolbar>
+        ) : null}
+      </>
+    ),
+    [onEditorReady, readOnly]
+  );
+
+  return (
+    <Plate
+      id={plateId}
+      initialValue={initialValue}
+      onChange={onChange}
+      plugins={platePlugins}
+      readOnly={readOnly}
+      editableProps={editableProps}
+      firstChildren={firstChildren}
+    />
+  );
+});
+
+function createSaveStatusStore() {
+  let state = { saveStatus: "idle", lastSavedAt: null };
+  const listeners = new Set();
+  return {
+    getState: () => state,
+    setState: (updater) => {
+      const next = typeof updater === "function" ? updater(state) : { ...state, ...updater };
+      if (next.saveStatus === state.saveStatus && next.lastSavedAt === state.lastSavedAt) {
+        return;
+      }
+      state = next;
+      listeners.forEach((listener) => listener(state));
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+const SaveStatusBadge = React.memo(function SaveStatusBadge({ statusStore }) {
+  const [state, setState] = useState(() => statusStore.getState());
+
+  useEffect(() => {
+    setState(statusStore.getState());
+    return statusStore.subscribe(setState);
+  }, [statusStore]);
+
+  const { saveStatus, lastSavedAt } = state;
+  const formattedLastSaved = lastSavedAt ? moment(lastSavedAt).format("HH:mm:ss") : null;
+  let saveStatusLabel = null;
+  if (saveStatus === "saving") {
+    saveStatusLabel = "saving...";
+  } else if (saveStatus === "error") {
+    saveStatusLabel = formattedLastSaved
+      ? `save failed, last saved ${formattedLastSaved}`
+      : "save failed";
+  } else if (saveStatus === "dirty") {
+    saveStatusLabel = formattedLastSaved
+      ? `unsaved, last saved ${formattedLastSaved}`
+      : "unsaved...";
+  } else if (saveStatus === "offline" && formattedLastSaved) {
+    saveStatusLabel = `last saved offline ${formattedLastSaved}`;
+  } else if (saveStatus === "saved" && formattedLastSaved) {
+    saveStatusLabel = `last saved ${formattedLastSaved}`;
+  }
+
+  if (!saveStatusLabel) {
+    return null;
+  }
+
+  return (
+    <Typography
+      variant="caption"
+      data-testid="page-save-status"
+      sx={{
+        fontSize: "0.75rem",
+        lineHeight: 1,
+        color:
+          saveStatus === "error"
+            ? "#d32f2f"
+            : saveStatus === "saving"
+              ? "#1976d2"
+              : saveStatus === "dirty"
+                ? "#ed6c02"
+                : "#2e7d32",
+      }}
+    >
+      ({saveStatusLabel})
+    </Typography>
+  );
+});
+
+const COMPOSITION_MAX_DURATION_MS = 10000;
+const COMPOSITION_SETTLE_DELAY_MS = 150;
+
+function hasRenderedMetadataChanged(prev, next) {
+  if (!prev || !next) return true;
+  return (
+    prev.pageId !== next.pageId ||
+    prev.date !== next.date ||
+    Boolean(prev.pinned) !== Boolean(next.pinned) ||
+    Boolean(prev.isOfflinePending) !== Boolean(next.isOfflinePending) ||
+    (prev.publicHash || null) !== (next.publicHash || null) ||
+    prev.subject !== next.subject ||
+    prev.mode !== next.mode ||
+    Boolean(prev.Deleted) !== Boolean(next.Deleted) ||
+    prev.journalId !== next.journalId
+  );
+}
+
 function Page({
   page,
   updatePageInList,
@@ -520,13 +664,36 @@ function Page({
   const [journalPath, setJournalPath] = useState();
   const [uploadCount, setUploadCount] = useState(() => Number(getActiveUploadCount()) || 0);
   const [readonlyVersion, setReadonlyVersion] = useState(0);
-  const [saveStatus, setSaveStatus] = useState("idle"); // idle | dirty | saving | saved | offline | error
-  const [lastSavedAt, setLastSavedAt] = useState(null);
+  const saveStatusStoreRef = useRef(null);
+  if (!saveStatusStoreRef.current) {
+    saveStatusStoreRef.current = createSaveStatusStore();
+  }
+  const saveStatusStore = saveStatusStoreRef.current;
+  const setSaveStatus = useCallback(
+    (nextStatusOrUpdater) => {
+      saveStatusStore.setState((prev) => {
+        const nextStatus =
+          typeof nextStatusOrUpdater === "function"
+            ? nextStatusOrUpdater(prev.saveStatus)
+            : nextStatusOrUpdater;
+        if (nextStatus === prev.saveStatus) {
+          return prev;
+        }
+        return { ...prev, saveStatus: nextStatus };
+      });
+    },
+    [saveStatusStore]
+  );
+  const setLastSavedAt = useCallback(
+    (nextDate) => {
+      saveStatusStore.setState((prev) => ({ ...prev, lastSavedAt: nextDate }));
+    },
+    [saveStatusStore]
+  );
   const [linkCopiedFeedback, setLinkCopiedFeedback] = useState(false);
   const linkCopiedTimerRef = useRef(null);
   const contentObjectRef = useRef(localPageObject?.contentObject);
   const localPageObjectRef = useRef(localPageObject);
-  localPageObjectRef.current = localPageObject;
   const plateEditorRef = useRef(null);
   const cardRef = useRef(null);
   const uploadCountRef = useRef(uploadCount);
@@ -538,10 +705,58 @@ function Page({
   );
   const inFlightSaveRef = useRef(null);
   const pendingAutosaveAfterFlightRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const compositionActivityAtRef = useRef(0);
+  const pendingAutosaveAfterCompositionRef = useRef(false);
+  const compositionSettleTimerRef = useRef(null);
   const debounceTimerRef = useRef(null);
   const maxWaitTimerRef = useRef(null);
   const autoCreatedRef = useRef(false);
   const isUnmountedRef = useRef(false);
+
+  const isCompositionActive = useCallback(() => {
+    if (!isComposingRef.current) return false;
+    if (Date.now() - compositionActivityAtRef.current > COMPOSITION_MAX_DURATION_MS) {
+      isComposingRef.current = false;
+      return false;
+    }
+    return true;
+  }, []);
+
+  const clearCompositionSettleTimer = useCallback(() => {
+    if (compositionSettleTimerRef.current) {
+      clearTimeout(compositionSettleTimerRef.current);
+      compositionSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const handleCompositionStart = useCallback(() => {
+    isComposingRef.current = true;
+    compositionActivityAtRef.current = Date.now();
+    clearCompositionSettleTimer();
+  }, [clearCompositionSettleTimer]);
+
+  const handleCompositionUpdate = useCallback(() => {
+    isComposingRef.current = true;
+    compositionActivityAtRef.current = Date.now();
+    clearCompositionSettleTimer();
+  }, [clearCompositionSettleTimer]);
+
+  const handleCompositionEnd = useCallback(() => {
+    isComposingRef.current = false;
+    clearCompositionSettleTimer();
+    if (pendingAutosaveAfterCompositionRef.current) {
+      compositionSettleTimerRef.current = setTimeout(() => {
+        compositionSettleTimerRef.current = null;
+        if (!isCompositionActive() && pendingAutosaveAfterCompositionRef.current) {
+          pendingAutosaveAfterCompositionRef.current = false;
+          if (triggerAutosaveNowRef.current) {
+            triggerAutosaveNowRef.current();
+          }
+        }
+      }, COMPOSITION_SETTLE_DELAY_MS);
+    }
+  }, [clearCompositionSettleTimer, isCompositionActive]);
 
   const highlightTokens = useMemo(
     () => (highlightQuery ? tokenizeSearchQuery(highlightQuery) : []),
@@ -549,7 +764,13 @@ function Page({
   );
 
   const editableProps = useMemo(() => {
-    const base = { placeholder: "Type...", spellCheck: true };
+    const base = {
+      placeholder: "Type...",
+      spellCheck: true,
+      onCompositionStart: handleCompositionStart,
+      onCompositionUpdate: handleCompositionUpdate,
+      onCompositionEnd: handleCompositionEnd,
+    };
     if (highlightTokens.length === 0) {
       return base;
     }
@@ -570,7 +791,7 @@ function Page({
         }));
       },
     };
-  }, [highlightTokens]);
+  }, [highlightTokens, handleCompositionStart, handleCompositionUpdate, handleCompositionEnd]);
 
   useEffect(() => {
     if (!isHighlighted || highlightTokens.length === 0) return;
@@ -679,11 +900,14 @@ function Page({
     return () => {
       isUnmountedRef.current = true;
       clearAutosaveTimers();
+      clearCompositionSettleTimer();
+      isComposingRef.current = false;
+      pendingAutosaveAfterCompositionRef.current = false;
       if (linkCopiedTimerRef.current) {
         clearTimeout(linkCopiedTimerRef.current);
       }
     };
-  }, []);
+  }, [clearCompositionSettleTimer]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -705,7 +929,9 @@ function Page({
 
   const pageContentObjectChanged = (contentObject) => {
     contentObjectRef.current = contentObject;
-    setLocalPageObject({ ...localPageObject, contentObject: contentObject });
+    const nextPage = { ...(localPageObjectRef.current || localPageObject), contentObject };
+    localPageObjectRef.current = nextPage;
+    setLocalPageObject(nextPage);
   };
 
   const showLinkCopiedFeedback = () => {
@@ -730,10 +956,16 @@ function Page({
     return computeNoteSignature(currentContent, current.pinned) !== lastSavedSignatureRef.current;
   };
 
-  const triggerAutosaveNow = () => {
+  const triggerAutosaveNow = (options = {}) => {
+    const { forceDuringComposition = false } = options || {};
     clearAutosaveTimers();
     if (isUnmountedRef.current) return;
     if (localPageObjectRef.current?.Deleted) return;
+    if (!forceDuringComposition && isCompositionActive()) {
+      pendingAutosaveAfterCompositionRef.current = true;
+      return;
+    }
+    pendingAutosaveAfterCompositionRef.current = false;
     if (uploadCountRef.current > 0) {
       pendingAutosaveAfterFlightRef.current = true;
       return;
@@ -774,8 +1006,9 @@ function Page({
   };
 
   const edit = () => {
-    const latestContent = contentObjectRef.current || localPageObject.contentObject;
-    const nextPage = { ...localPageObject, contentObject: latestContent, mode: "edit" };
+    const basePage = localPageObjectRef.current || localPageObject;
+    const latestContent = contentObjectRef.current || basePage.contentObject;
+    const nextPage = { ...basePage, contentObject: latestContent, mode: "edit" };
     localPageObjectRef.current = nextPage;
     setLocalPageObject(nextPage);
     if (nextPage.pageId != null) {
@@ -868,6 +1101,7 @@ function Page({
         const livePinned = Boolean(localPageObjectRef.current?.pinned ?? eventSum.pinned);
         const liveMode = localPageObjectRef.current?.mode ?? eventSum.mode;
         const livePublicHash = localPageObjectRef.current?.publicHash || eventSum.publicHash;
+        const prevLocalState = localPageObjectRef.current;
         const nextLocalState = {
           ...eventSum,
           contentObject: liveContent,
@@ -877,7 +1111,15 @@ function Page({
         };
         localPageObjectRef.current = nextLocalState;
         if (!isUnmountedRef.current) {
-          setLocalPageObject(nextLocalState);
+          const shouldUpdateLocalState =
+            !silent ||
+            liveMode !== "edit" ||
+            pageToSave.mode !== "edit" ||
+            Boolean(journalTreeContext?.debug) ||
+            hasRenderedMetadataChanged(prevLocalState, nextLocalState);
+          if (shouldUpdateLocalState) {
+            setLocalPageObject(nextLocalState);
+          }
           setLastSavedAt(new Date());
           if (liveMode === "readonly" && pageToSave.mode === "readonly") {
             setReadonlyVersion((v) => v + 1);
@@ -937,7 +1179,11 @@ function Page({
         const shouldFollowUp = pendingAutosaveAfterFlightRef.current;
         pendingAutosaveAfterFlightRef.current = false;
         if (shouldFollowUp && !(uploadCountRef.current > 0) && hasUnsavedChanges()) {
-          save(null, null, { silent: true }).catch(() => {});
+          if (isCompositionActive()) {
+            pendingAutosaveAfterCompositionRef.current = true;
+          } else {
+            save(null, null, { silent: true }).catch(() => {});
+          }
         } else if (hasUnsavedChanges() && localPageObjectRef.current?.mode === "edit") {
           scheduleAutosave();
         }
@@ -981,12 +1227,16 @@ function Page({
 
   const close = () => {
     clearAutosaveTimers();
+    clearCompositionSettleTimer();
+    isComposingRef.current = false;
+    pendingAutosaveAfterCompositionRef.current = false;
+    const basePage = localPageObjectRef.current || localPageObject;
     const shouldFlush =
-      localPageObjectRef.current?.mode === "edit" &&
+      basePage?.mode === "edit" &&
       !(uploadCountRef.current > 0) &&
       hasUnsavedChanges();
-    const latestContentObject = contentObjectRef.current || localPageObject.contentObject;
-    const nextPage = { ...localPageObject, contentObject: latestContentObject, mode: "readonly" };
+    const latestContentObject = contentObjectRef.current || basePage.contentObject;
+    const nextPage = { ...basePage, contentObject: latestContentObject, mode: "readonly" };
     localPageObjectRef.current = nextPage;
     setLocalPageObject(nextPage);
     setReadonlyVersion((v) => v + 1);
@@ -1000,6 +1250,9 @@ function Page({
 
   const deletePage = async () => {
     clearAutosaveTimers();
+    clearCompositionSettleTimer();
+    isComposingRef.current = false;
+    pendingAutosaveAfterCompositionRef.current = false;
     pendingAutosaveAfterFlightRef.current = false;
     if (inFlightSaveRef.current) {
       try {
@@ -1028,7 +1281,11 @@ function Page({
 
   const removePageFromList = (page) => {
     clearAutosaveTimers();
+    clearCompositionSettleTimer();
+    isComposingRef.current = false;
+    pendingAutosaveAfterCompositionRef.current = false;
     page.Deleted = true;
+    localPageObjectRef.current = page;
     if (typeof updatePageInList === "function") {
       updatePageInList(page);
     }
@@ -1147,23 +1404,24 @@ function Page({
     }
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden" && triggerAutosaveNowRef.current) {
-        triggerAutosaveNowRef.current();
+        triggerAutosaveNowRef.current({ forceDuringComposition: true });
       }
     };
     const handlePageHide = () => {
       if (triggerAutosaveNowRef.current) {
-        triggerAutosaveNowRef.current();
+        triggerAutosaveNowRef.current({ forceDuringComposition: true });
       }
     };
     const handleBeforeUnload = (e) => {
+      const currentSaveStatus = saveStatusStore.getState().saveStatus;
       if (
         inFlightSaveRef.current ||
-        saveStatus === "dirty" ||
-        saveStatus === "saving" ||
-        saveStatus === "error"
+        currentSaveStatus === "dirty" ||
+        currentSaveStatus === "saving" ||
+        currentSaveStatus === "error"
       ) {
         if (triggerAutosaveNowRef.current) {
-          triggerAutosaveNowRef.current();
+          triggerAutosaveNowRef.current({ forceDuringComposition: true });
         }
         e.preventDefault();
         e.returnValue = "";
@@ -1177,7 +1435,7 @@ function Page({
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [localPageObject?.mode, saveStatus]);
+  }, [localPageObject?.mode, saveStatusStore]);
 
   const hasSavedPageId = (localPageObject?.pageId || page?.pageId) != null;
 
@@ -1413,6 +1671,31 @@ function Page({
       }
     }
   };
+  const contentChangedRef = useRef(contentChanged);
+  contentChangedRef.current = contentChanged;
+
+  const stablePlateOnChange = useCallback((contentObject) => {
+    if (contentChangedRef.current) {
+      contentChangedRef.current(contentObject);
+    }
+  }, []);
+
+  const stableOnEditorReady = useCallback((ed) => {
+    plateEditorRef.current = ed;
+  }, []);
+
+  const isReadOnlyMode = localPageObject?.mode === "readonly";
+  const plateKey = `${localPageObject?.frontendId || localPageObject?.pageId}-${localPageObject?.mode}-${isReadOnlyMode ? readonlyVersion : "edit"}`;
+  const plateId = `plate-${localPageObject?.frontendId || localPageObject?.pageId}${isReadOnlyMode ? `-ro-${readonlyVersion}` : "-edit"}`;
+  const plateInitialValueRef = useRef({ key: null, value: null });
+  if (plateInitialValueRef.current.key !== plateKey) {
+    plateInitialValueRef.current = {
+      key: plateKey,
+      value:
+        contentObjectRef.current ||
+        localPageObject?.contentObject || [{ type: "p", children: [{ text: "" }] }],
+    };
+  }
 
   const togglePinned = () => {
     const newPinned = !Boolean(localPageObjectRef.current?.pinned ?? localPageObject?.pinned);
@@ -1430,24 +1713,6 @@ function Page({
       scheduleAutosave();
     }
   };
-
-  const formattedLastSaved = lastSavedAt ? moment(lastSavedAt).format("HH:mm:ss") : null;
-  let saveStatusLabel = null;
-  if (saveStatus === "saving") {
-    saveStatusLabel = "saving...";
-  } else if (saveStatus === "error") {
-    saveStatusLabel = formattedLastSaved
-      ? `save failed, last saved ${formattedLastSaved}`
-      : "save failed";
-  } else if (saveStatus === "dirty") {
-    saveStatusLabel = formattedLastSaved
-      ? `unsaved, last saved ${formattedLastSaved}`
-      : "unsaved...";
-  } else if (saveStatus === "offline" && formattedLastSaved) {
-    saveStatusLabel = `last saved offline ${formattedLastSaved}`;
-  } else if (saveStatus === "saved" && formattedLastSaved) {
-    saveStatusLabel = `last saved ${formattedLastSaved}`;
-  }
 
   const getComponent2 = () => {
     if (localPageObject != null && localPageObject.Deleted !== true) {
@@ -1548,65 +1813,17 @@ function Page({
                   </Typography>
                 </Tooltip>
               )}
-              {saveStatusLabel && (
-                <Typography
-                  variant="caption"
-                  data-testid="page-save-status"
-                  sx={{
-                    fontSize: "0.75rem",
-                    lineHeight: 1,
-                    color:
-                      saveStatus === "error"
-                        ? "#d32f2f"
-                        : saveStatus === "saving"
-                          ? "#1976d2"
-                          : saveStatus === "dirty"
-                            ? "#ed6c02"
-                            : "#2e7d32",
-                  }}
-                >
-                  ({saveStatusLabel})
-                </Typography>
-              )}
+              <SaveStatusBadge statusStore={saveStatusStore} />
             </Box>
           </Box>
-          <Plate
-            id={`plate-${localPageObject.frontendId || localPageObject.pageId}${readonly() ? `-ro-${readonlyVersion}` : "-edit"}`}
-            key={`${localPageObject.frontendId || localPageObject.pageId}-${localPageObject.mode}-${readonly() ? readonlyVersion : "edit"}`}
-            initialValue={contentObjectRef.current || localPageObject.contentObject || [{ type: "p", children: [{ text: "" }] }]}
-            onChange={contentChanged}
-            plugins={platePlugins}
-            readOnly={readonly()}
+          <MemoizedPlateEditor
+            key={plateKey}
+            plateId={plateId}
+            initialValue={plateInitialValueRef.current.value}
+            onChange={stablePlateOnChange}
+            readOnly={isReadOnlyMode}
             editableProps={editableProps}
-            firstChildren={
-              <>
-                <PlateEditorBridge
-                  onEditorReady={(ed) => {
-                    plateEditorRef.current = ed;
-                  }}
-                />
-                {!readonly() ? (
-                  <HeadingToolbar
-                    style={{
-                      margin: "0 0 12px 0",
-                      padding: "4px 8px",
-                      minHeight: "unset",
-                      borderRadius: "6px",
-                      background: "#f8f9fa",
-                      border: "1px solid #e0e0e0",
-                      flexWrap: "wrap",
-                      gap: "2px",
-                    }}
-                  >
-                    <ToolbarButtons
-                      onEditorReady={(ed) => {
-                        plateEditorRef.current = ed;
-                      }}
-                    />
-                  </HeadingToolbar>
-                ) : null}
-              </>
-            }
+            onEditorReady={stableOnEditorReady}
           />
           <GetTaskPopovers
             editorRef={plateEditorRef}
