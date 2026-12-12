@@ -23,6 +23,7 @@ import ClearIcon from "@mui/icons-material/Clear";
 import CloudSyncOutlinedIcon from "@mui/icons-material/CloudSyncOutlined";
 import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import PushPinIcon from "@mui/icons-material/PushPin";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import SearchIcon from "@mui/icons-material/Search";
 import moment from "moment";
 import { v4 as uuid } from "uuid";
@@ -430,6 +431,12 @@ export default function PageList({
     await apiService.syncSubtreeForOffline(selectedTreeNode.id, selectedTreeNode.name);
   };
 
+  const handleRefreshPages = () => {
+    if (pagesLoading || searchLoading) return;
+    fallbackFetchedIdRef.current = null;
+    setRefreshTick((t) => t + 1);
+  };
+
   const newEvent = () => {
     setIsSearchViewOpen(false);
     let newPage = Common.getNewPage(selectedTreeNode);
@@ -525,6 +532,26 @@ export default function PageList({
             {journalTreeContext?.debug && (
               <Button variant="outlined" size="small" onClick={checkState}>
                 Check State
+              </Button>
+            )}
+            {(selectedTreeNode?.id != null || showSearchResultsView) && (
+              <Button
+                variant="outlined"
+                color="primary"
+                size="small"
+                data-testid="refresh-page-list-button"
+                startIcon={
+                  pagesLoading || searchLoading ? (
+                    <CircularProgress size={14} color="inherit" />
+                  ) : (
+                    <RefreshIcon />
+                  )
+                }
+                onClick={handleRefreshPages}
+                disabled={pagesLoading || searchLoading}
+                title="Odśwież listę notatek z serwera"
+              >
+                Refresh
               </Button>
             )}
             {selectedTreeNode?.id != null && (

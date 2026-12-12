@@ -2,6 +2,7 @@ import React, { useState, useEffect, useContext, useRef, useMemo, useCallback } 
 import Button from "@mui/material/Button";
 import Box from "@mui/material/Box";
 import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import Accordion from "@mui/material/Accordion";
@@ -13,6 +14,7 @@ import SaveIcon from "@mui/icons-material/Save";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ShareIcon from "@mui/icons-material/Share";
 import PushPinIcon from "@mui/icons-material/PushPin";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
@@ -104,6 +106,17 @@ export const AUTOSAVE_MAX_WAIT_MS = 20000;
 
 function computeNoteSignature(contentObject, pinned) {
   return `${Boolean(pinned) ? "1" : "0"}:${JSON.stringify(contentObject || [])}`;
+}
+
+function parsePageContentObject(targetPage) {
+  if (targetPage?.contentType === "Slate") {
+    try {
+      return JSON.parse(targetPage.content);
+    } catch (error) {
+      return Common.getObjectSlateStructureFromRawDetails("Title12", targetPage.content);
+    }
+  }
+  return Common.getObjectSlateStructureFromRawDetails("Title14", targetPage?.content);
 }
 
 const SearchHighlightLeaf = ({ children }) => (
@@ -664,6 +677,8 @@ function Page({
   const [journalPath, setJournalPath] = useState();
   const [uploadCount, setUploadCount] = useState(() => Number(getActiveUploadCount()) || 0);
   const [readonlyVersion, setReadonlyVersion] = useState(0);
+  const [editVersion, setEditVersion] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const saveStatusStoreRef = useRef(null);
   if (!saveStatusStoreRef.current) {
     saveStatusStoreRef.current = createSaveStatusStore();
@@ -1351,6 +1366,95 @@ function Page({
     }
   };
 
+  const refreshPage = async () => {
+    const current = localPageObjectRef.current || localPageObject;
+    const targetPageId = current?.pageId ?? page?.pageId;
+    if (targetPageId == null || isRefreshing) {
+      return;
+    }
+
+    if (current?.mode === "edit" && hasUnsavedChanges()) {
+      const confirmed =
+        typeof window !== "undefined" && typeof window.confirm === "function"
+          ? window.confirm(
+              "Masz niezapisane zmiany w tej notatce. Odświeżenie z serwera je nadpisze. Kontynuować?"
+            )
+          : true;
+      if (!confirmed) {
+        return;
+      }
+    }
+
+    clearAutosaveTimers();
+    clearCompositionSettleTimer();
+    isComposingRef.current = false;
+    pendingAutosaveAfterCompositionRef.current = false;
+    pendingAutosaveAfterFlightRef.current = false;
+
+    setIsRefreshing(true);
+    try {
+      const fetched = await apiService.fetchMeeting(targetPageId);
+      if (isUnmountedRef.current) return;
+      if (!fetched || fetched.pageId == null) {
+        statusService.warn("Nie znaleziono notatki na serwerze.");
+        return;
+      }
+
+      const pageContentObject = parsePageContentObject(fetched);
+      const latestCurrent = localPageObjectRef.current || localPageObject;
+      const preservedMode = latestCurrent?.mode === "edit" ? "edit" : "readonly";
+      const refreshedPage = {
+        ...latestCurrent,
+        ...fetched,
+        frontendId: latestCurrent?.frontendId || page?.frontendId,
+        contentObject: pageContentObject,
+        contentType: "Slate",
+        mode: preservedMode,
+        isOfflinePending: Boolean(fetched.isOfflinePending),
+      };
+
+      contentObjectRef.current = pageContentObject;
+      localPageObjectRef.current = refreshedPage;
+      lastSavedSignatureRef.current = computeNoteSignature(
+        pageContentObject,
+        refreshedPage.pinned
+      );
+      setSaveStatus("idle");
+      setLocalPageObject(refreshedPage);
+      if (preservedMode === "readonly") {
+        setReadonlyVersion((v) => v + 1);
+      } else {
+        setEditVersion((v) => v + 1);
+      }
+
+      if (typeof updatePageInList === "function") {
+        updatePageInList(refreshedPage);
+      }
+
+      broadcastNoteUpdate({
+        type: "PAGE_UPDATED",
+        page: {
+          pageId: refreshedPage.pageId,
+          journalId: refreshedPage.journalId,
+          subject: refreshedPage.subject,
+          content: refreshedPage.content,
+          contentType: refreshedPage.contentType,
+          plainText: refreshedPage.plainText,
+          pinned: refreshedPage.pinned,
+          date: refreshedPage.date,
+          isOfflinePending: refreshedPage.isOfflinePending,
+          ...(refreshedPage.publicHash ? { publicHash: refreshedPage.publicHash } : {}),
+        },
+      });
+    } catch (err) {
+      console.error("Failed to refresh page:", err);
+    } finally {
+      if (!isUnmountedRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  };
+
   const saveRef = useRef(null);
   saveRef.current = save;
   const triggerAutosaveNowRef = useRef(null);
@@ -1477,6 +1581,24 @@ function Page({
         </Button>
         <Button
           variant="outlined"
+          color="primary"
+          size="small"
+          data-testid="refresh-page-button"
+          startIcon={
+            isRefreshing ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon />
+          }
+          onClick={refreshPage}
+          disabled={!hasSavedPageId || isRefreshing}
+          title={
+            hasSavedPageId
+              ? "Odśwież notatkę z serwera"
+              : "Najpierw zapisz notatkę, aby móc ją odświeżyć"
+          }
+        >
+          Refresh
+        </Button>
+        <Button
+          variant="outlined"
           color="error"
           size="small"
           startIcon={<DeleteOutlineIcon />}
@@ -1593,6 +1715,24 @@ function Page({
           variant="outlined"
           color="primary"
           size="small"
+          data-testid="refresh-page-button"
+          startIcon={
+            isRefreshing ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon />
+          }
+          onClick={refreshPage}
+          disabled={!hasSavedPageId || isRefreshing}
+          title={
+            hasSavedPageId
+              ? "Odśwież notatkę z serwera"
+              : "Najpierw zapisz notatkę, aby móc ją odświeżyć"
+          }
+        >
+          Refresh
+        </Button>
+        <Button
+          variant="outlined"
+          color="primary"
+          size="small"
           startIcon={<ShareIcon />}
           onClick={copyPublicLink}
         >
@@ -1685,8 +1825,8 @@ function Page({
   }, []);
 
   const isReadOnlyMode = localPageObject?.mode === "readonly";
-  const plateKey = `${localPageObject?.frontendId || localPageObject?.pageId}-${localPageObject?.mode}-${isReadOnlyMode ? readonlyVersion : "edit"}`;
-  const plateId = `plate-${localPageObject?.frontendId || localPageObject?.pageId}${isReadOnlyMode ? `-ro-${readonlyVersion}` : "-edit"}`;
+  const plateKey = `${localPageObject?.frontendId || localPageObject?.pageId}-${localPageObject?.mode}-${isReadOnlyMode ? readonlyVersion : `edit-${editVersion}`}`;
+  const plateId = `plate-${localPageObject?.frontendId || localPageObject?.pageId}${isReadOnlyMode ? `-ro-${readonlyVersion}` : `-edit-${editVersion}`}`;
   const plateInitialValueRef = useRef({ key: null, value: null });
   if (plateInitialValueRef.current.key !== plateKey) {
     plateInitialValueRef.current = {

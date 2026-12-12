@@ -160,4 +160,68 @@ describe("PageList centered loading indicator", () => {
 
     consoleSpy.mockRestore();
   });
+
+  test("Refresh button re-fetches the note list from server to pick up background MCP updates", async () => {
+    apiService.fetchPageList
+      .mockResolvedValueOnce([
+        {
+          pageId: 301,
+          journalId: 10,
+          subject: "Stara wersja",
+          contentType: "Slate",
+          content: JSON.stringify([{ type: "title", children: [{ text: "Stara wersja" }] }]),
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          pageId: 301,
+          journalId: 10,
+          subject: "Zaktualizowana przez MCP",
+          contentType: "Slate",
+          content: JSON.stringify([
+            { type: "title", children: [{ text: "Zaktualizowana przez MCP" }] },
+          ]),
+        },
+        {
+          pageId: 302,
+          journalId: 10,
+          subject: "Nowa z MCP",
+          contentType: "Slate",
+          content: JSON.stringify([{ type: "title", children: [{ text: "Nowa z MCP" }] }]),
+        },
+      ]);
+
+    act(() => {
+      root.render(
+        <PageList
+          selectedTreeNode={{ id: 10, name: "Praca" }}
+          newPageTrigger={null}
+          highlightedPageId={null}
+        />
+      );
+    });
+    await flushAsync();
+
+    expect(apiService.fetchPageList).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="mock-page-301"]').textContent).toBe(
+      "Stara wersja"
+    );
+
+    const refreshBtn = container.querySelector('[data-testid="refresh-page-list-button"]');
+    expect(refreshBtn).not.toBeNull();
+    expect(refreshBtn.disabled).toBe(false);
+
+    await act(async () => {
+      refreshBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(apiService.fetchPageList).toHaveBeenCalledTimes(2);
+    expect(apiService.fetchPageList).toHaveBeenLastCalledWith(10);
+    expect(container.querySelector('[data-testid="mock-page-301"]').textContent).toBe(
+      "Zaktualizowana przez MCP"
+    );
+    expect(container.querySelector('[data-testid="mock-page-302"]').textContent).toBe("Nowa z MCP");
+  });
 });
